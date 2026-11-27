@@ -1,59 +1,80 @@
-# OBS Plugin Template
+# OBS Clip Manager
 
-## Introduction
+Plugin tiers pour OBS Studio qui surveille des dossiers vidéo, affiche les clips dans un dock compact, permet de définir des points IN/OUT et assemble une sélection avec des transitions.
 
-The plugin template is meant to be used as a starting point for OBS Studio plugin development. It includes:
+> Ce projet est indépendant et n’est ni développé, ni approuvé, ni affilié à l’OBS Project.
 
-* Boilerplate plugin source code
-* A CMake project file
-* GitHub Actions workflows and repository actions
+## Fonctionnalités
 
-## Supported Build Environments
+- ajout automatique des nouveaux clips et génération de miniatures;
+- sélection compacte directement dans le dock OBS;
+- découpe non destructive avec points IN/OUT;
+- numérotation persistante et indicateurs de clips coupés ou déjà exportés;
+- export de plusieurs clips avec transitions et progression;
+- remplacement atomique du fichier de sortie précédent;
+- panneau **Outils → OBS Clip Manager…** pour démarrer/arrêter le moteur et consulter son utilisation CPU/mémoire.
 
-| Platform  | Tool   |
-|-----------|--------|
-| Windows   | Visual Studio 17 2022 |
-| macOS     | XCode 16.0 |
-| Windows, macOS  | CMake 3.30.5 |
-| Ubuntu 24.04 | CMake 3.28.3 |
-| Ubuntu 24.04 | `ninja-build` |
-| Ubuntu 24.04 | `pkg-config`
-| Ubuntu 24.04 | `build-essential` |
+## Compatibilité
 
-## Quick Start
+- Windows 10 ou 11, x64;
+- OBS Studio 31.1 ou version ultérieure compatible;
+- module `obs-browser` activé (fourni avec l’installation standard d’OBS).
 
-An absolute bare-bones [Quick Start Guide](https://github.com/obsproject/obs-plugintemplate/wiki/Quick-Start-Guide) is available in the wiki.
+La version distribuée est autonome et inclut le moteur .NET ainsi que FFmpeg. L’utilisateur n’a pas à installer .NET ou FFmpeg séparément.
 
-## Documentation
+## Installation
 
-All documentation can be found in the [Plugin Template Wiki](https://github.com/obsproject/obs-plugintemplate/wiki).
+1. Téléchargez `OBS-Clip-Manager-1.0.0-windows-x64.zip` depuis la page Releases.
+2. Extrayez complètement l’archive.
+3. Fermez OBS, y compris son icône dans la zone de notification.
+4. Double-cliquez sur `Install.cmd` et acceptez la demande administrateur.
+5. Redémarrez OBS, puis ouvrez **Docks → OBS Clip Manager**.
 
-Suggested reading to get up and running:
+Les fichiers sont installés dans `C:\ProgramData\obs-studio\plugins\obs-clip-manager`, selon le nouveau format de plugins OBS. Les réglages et la bibliothèque sont conservés dans `%APPDATA%\obs-studio\plugin_config\obs-clip-manager`.
 
-* [Getting started](https://github.com/obsproject/obs-plugintemplate/wiki/Getting-Started)
-* [Build system requirements](https://github.com/obsproject/obs-plugintemplate/wiki/Build-System-Requirements)
-* [Build system options](https://github.com/obsproject/obs-plugintemplate/wiki/CMake-Build-System-Options)
+Pour une installation portable, lancez plutôt :
 
-## GitHub Actions & CI
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Install-OBS-Clip-Manager.ps1 -PortableObsPath "D:\OBS-Studio"
+```
 
-Default GitHub Actions workflows are available for the following repository actions:
+## Désinstallation
 
-* `push`: Run for commits or tags pushed to `master` or `main` branches.
-* `pr-pull`: Run when a Pull Request has been pushed or synchronized.
-* `dispatch`: Run when triggered by the workflow dispatch in GitHub's user interface.
-* `build-project`: Builds the actual project and is triggered by other workflows.
-* `check-format`: Checks CMake and plugin source code formatting and is triggered by other workflows.
+Fermez OBS, puis double-cliquez sur `Uninstall.cmd`. Les réglages utilisateur sont conservés par défaut. Pour les supprimer également :
 
-The workflows make use of GitHub repository actions (contained in `.github/actions`) and build scripts (contained in `.github/scripts`) which are not needed for local development, but might need to be adjusted if additional/different steps are required to build the plugin.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Uninstall-OBS-Clip-Manager.ps1 -RemoveUserData
+```
 
-### Retrieving build artifacts
+## Utilisation
 
-Successful builds on GitHub Actions will produce build artifacts that can be downloaded for testing. These artifacts are commonly simple archives and will not contain package installers or installation programs.
+- clic gauche sur un clip : ajouter ou retirer de l’exportation;
+- clic droit : ouvrir l’éditeur de découpe;
+- clic gauche sur la timeline : déplacer le point IN;
+- clic droit sur la timeline : déplacer le point OUT;
+- **Exporter** : produire le montage et vider la sélection après réussite.
 
-### Building a Release
+Les dossiers surveillés, le fichier de sortie et la transition se règlent avec l’icône d’engrenage du dock.
 
-To create a release, an appropriately named tag needs to be pushed to the `main`/`master` branch using semantic versioning (e.g., `12.3.4`, `23.4.5-beta2`). A draft release will be created on the associated repository with generated installer packages or installation programs attached as release artifacts.
+## Compilation sous Windows
 
-## Signing and Notarizing on macOS
+Prérequis : Visual Studio 2022 avec C++, CMake 3.30, SDK Windows, .NET SDK 8 et une copie redistribuable de `ffmpeg.exe`.
 
-Basic concepts of codesigning and notarization on macOS are explained in the correspodning [Wiki article](https://github.com/obsproject/obs-plugintemplate/wiki/Codesigning-On-macOS) which has a specific section for the [GitHub Actions setup](https://github.com/obsproject/obs-plugintemplate/wiki/Codesigning-On-macOS#setting-up-code-signing-for-github-actions).
+```powershell
+dotnet publish .\engine\OBSClipManager.Engine.csproj -c Release -r win-x64 --self-contained true -o .\data\engine
+cmake --preset windows-x64
+cmake --build --preset windows-x64 --config Release
+powershell -File .\scripts\Build-Release.ps1 -FfmpegPath C:\outils\ffmpeg.exe
+```
+
+## Confidentialité
+
+Le plugin fonctionne localement. Son serveur écoute uniquement sur `127.0.0.1:17394`; aucun clip ni renseignement d’utilisation n’est envoyé à un service externe.
+
+## Licence et composants tiers
+
+Le plugin est publié sous GPL-2.0. Consultez [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) avant de redistribuer le paquet, particulièrement les obligations liées au binaire FFmpeg choisi.
+
+## Déclaration d’assistance IA
+
+Des outils d’IA générative ont été utilisés de façon importante pour assister la conception, l’écriture du code, le débogage et la documentation. Le mainteneur doit relire, tester et assumer chaque version publiée. Cette déclaration doit être conservée lors de toute soumission aux ressources communautaires OBS.

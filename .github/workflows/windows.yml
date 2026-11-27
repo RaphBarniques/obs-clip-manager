@@ -1,0 +1,67 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Download verified FFmpeg 9.1
+        shell: pwsh
+        run: |
+          $url = 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip'
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $expected = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "FFmpeg checksum mismatch: $actual" }
+          Expand-Archive $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'ffmpeg')
+
+      - name: Build release package
+        shell: pwsh
+        run: |
+          $ffmpeg = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'ffmpeg') -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          .\scripts\Build-Release.ps1 -FfmpegPath $ffmpeg.FullName -Configuration Release
+
+      - name: Download corresponding FFmpeg source
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri 'https://github.com/FFmpeg/FFmpeg/archive/74e4393595.tar.gz' -OutFile '.\release\ffmpeg-9.1-source-74e4393595.tar.gz'
+          $files = Get-ChildItem '.\release\OBS-Clip-Manager-*.zip', '.\release\ffmpeg-9.1-source-74e4393595.tar.gz'
+          $files | ForEach-Object { "$( (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant() )  $($_.Name)" } | Set-Content '.\release\SHA256SUMS.txt'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OBS-Clip-Manager-Windows-x64
+          path: |
+            release/OBS-Clip-Manager-*-windows-x64.zip
+            release/ffmpeg-9.1-source-74e4393595.tar.gz
+            release/SHA256SUMS.txt
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/OBS-Clip-Manager-*-windows-x64.zip
+            release/ffmpeg-9.1-source-74e4393595.tar.gz
+            release/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

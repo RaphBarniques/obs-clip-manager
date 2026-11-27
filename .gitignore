@@ -6,7 +6,9 @@
 !/build-aux
 !/cmake
 !/data
+!/engine
 !/src
+!/scripts
 !.clang-format
 !.gersemirc
 !.gitignore
@@ -15,6 +17,21 @@
 !CMakePresets.json
 !LICENSE
 !README.md
+!CHANGELOG.md
+!CONTRIBUTING.md
+!SECURITY.md
+!THIRD-PARTY-NOTICES.md
+!Install-OBS-Clip-Manager.ps1
+!Uninstall-OBS-Clip-Manager.ps1
+
+# Generated engine and release artifacts
+/data/engine/*
+!/data/engine/wwwroot/
+!/data/engine/wwwroot/**
+/release/
+/build_x64/
+/engine/bin/
+/engine/obj/
 
 # Exclude lock files
 *.lock.json
