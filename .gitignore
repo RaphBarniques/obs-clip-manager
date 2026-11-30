@@ -6,7 +6,11 @@
 !/build-aux
 !/cmake
 !/data
+!/docs
+!/docs/images
+!/docs/images/README.md
 !/engine
+!/installer
 !/src
 !/scripts
 !.clang-format
@@ -17,12 +21,11 @@
 !CMakePresets.json
 !LICENSE
 !README.md
+!PLUGIN-PAGE.md
 !CHANGELOG.md
 !CONTRIBUTING.md
 !SECURITY.md
 !THIRD-PARTY-NOTICES.md
-!Install-OBS-Clip-Manager.ps1
-!Uninstall-OBS-Clip-Manager.ps1
 
 # Generated engine and release artifacts
 /data/engine/*

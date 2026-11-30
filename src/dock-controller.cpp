@@ -10,7 +10,7 @@
 #include <QTimer>
 
 namespace {
-constexpr const char *DockId = "obs-clip-manager-dock";
+constexpr const char *DockId = "clip-manager-dock";
 constexpr const char *EngineUrl = "http://127.0.0.1:17394";
 }
 
@@ -28,13 +28,13 @@ bool DockController::install()
   container_->installEventFilter(this);
   layout_ = new QStackedLayout(container_);
   layout_->setContentsMargins(0, 0, 0, 0);
-  status_ = new QLabel("Démarrage du moteur OBS Clip Manager…", container_);
+  status_ = new QLabel("Démarrage du moteur Clip Manager…", container_);
   status_->setAlignment(Qt::AlignCenter);
   status_->setWordWrap(true);
   layout_->addWidget(status_);
 
-  if (!obs_frontend_add_dock_by_id(DockId, "OBS Clip Manager", container_)) {
-    blog(LOG_ERROR, "Unable to register OBS Clip Manager dock");
+  if (!obs_frontend_add_dock_by_id(DockId, "Clip Manager", container_)) {
+    blog(LOG_ERROR, "Unable to register Clip Manager dock");
     delete container_;
     container_ = nullptr;
     return false;
@@ -48,7 +48,7 @@ bool DockController::eventFilter(QObject *watched, QEvent *event)
     browserCreationPending_ = false;
     destroyBrowser();
   } else if (watched == container_ && event->type() == QEvent::Show && engineRunning_) {
-    status_->setText("Connexion au moteur OBS Clip Manager…");
+    status_->setText("Connexion au moteur Clip Manager…");
     layout_->setCurrentWidget(status_);
     browserCreationPending_ = true;
     QTimer::singleShot(500, this, &DockController::createBrowser);
@@ -63,7 +63,7 @@ void DockController::setEngineRunning(bool running)
   engineRunning_ = running;
   if (!running) {
     destroyBrowser();
-    status_->setText("Le moteur OBS Clip Manager est arrêté.\nUtilisez le menu Outils pour le démarrer.");
+    status_->setText("Le moteur Clip Manager est arrêté.\nUtilisez le menu Outils pour le démarrer.");
     layout_->setCurrentWidget(status_);
     return;
   }
@@ -76,7 +76,7 @@ void DockController::setEngineRunning(bool running)
   if (browserCreationPending_)
     return;
   browserCreationPending_ = true;
-  status_->setText("Connexion au moteur OBS Clip Manager…");
+  status_->setText("Connexion au moteur Clip Manager…");
   QTimer::singleShot(1200, this, &DockController::createBrowser);
 }
 
@@ -93,7 +93,7 @@ void DockController::createBrowser()
 
   cef_ = obsBrowserCreatePanel();
   if (!cef_) {
-    status_->setText("Le module obs-browser est requis pour afficher OBS Clip Manager.");
+    status_->setText("Le module obs-browser est requis pour afficher Clip Manager.");
     blog(LOG_ERROR, "obs-browser panel API unavailable");
     return;
   }

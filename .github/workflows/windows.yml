@@ -33,6 +33,14 @@ jobs:
           if ($actual -ne $expected) { throw "FFmpeg checksum mismatch: $actual" }
           Expand-Archive $archive -DestinationPath (Join-Path $env:RUNNER_TEMP 'ffmpeg')
 
+      - name: Install Inno Setup 7.1.1
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $installer
+          $process = Start-Process $installer -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-'
+          if ($process.ExitCode -ne 0) { throw "Inno Setup installation failed: $($process.ExitCode)" }
+
       - name: Build release package
         shell: pwsh
         run: |
@@ -43,14 +51,15 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri 'https://github.com/FFmpeg/FFmpeg/archive/74e4393595.tar.gz' -OutFile '.\release\ffmpeg-9.1-source-74e4393595.tar.gz'
-          $files = Get-ChildItem '.\release\OBS-Clip-Manager-*.zip', '.\release\ffmpeg-9.1-source-74e4393595.tar.gz'
+          $files = Get-ChildItem '.\release\Clip-Manager-*.zip', '.\release\Clip-Manager-*-Setup.exe', '.\release\ffmpeg-9.1-source-74e4393595.tar.gz'
           $files | ForEach-Object { "$( (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant() )  $($_.Name)" } | Set-Content '.\release\SHA256SUMS.txt'
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OBS-Clip-Manager-Windows-x64
+          name: Clip-Manager-Windows-x64
           path: |
-            release/OBS-Clip-Manager-*-windows-x64.zip
+            release/Clip-Manager-*-windows-x64.zip
+            release/Clip-Manager-*-Setup.exe
             release/ffmpeg-9.1-source-74e4393595.tar.gz
             release/SHA256SUMS.txt
 
@@ -60,7 +69,8 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release/OBS-Clip-Manager-*-windows-x64.zip
+            release/Clip-Manager-*-windows-x64.zip
+            release/Clip-Manager-*-Setup.exe
             release/ffmpeg-9.1-source-74e4393595.tar.gz
             release/SHA256SUMS.txt
         env:

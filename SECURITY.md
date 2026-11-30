@@ -1,11 +1,11 @@
-# Sécurité
+# Security
 
-## Versions prises en charge
+## Supported versions
 
-Seule la dernière version publiée reçoit des correctifs.
+Only the latest published version receives security fixes.
 
-## Signaler une vulnérabilité
+## Reporting a vulnerability
 
-N’ouvrez pas immédiatement un ticket public si le problème permet l’exécution de commandes, la lecture de fichiers non autorisés ou une attaque réseau. Communiquez d’abord avec le mainteneur par le canal privé indiqué dans le profil du dépôt. Si aucun canal privé n’est disponible, ouvrez un ticket contenant uniquement une description générale et demandez un moyen de transmettre les détails.
+Do not immediately open a public issue if the problem allows command execution, unauthorized file access, or a network attack. First contact the maintainer through the private channel listed in the repository profile. If no private channel is available, open an issue containing only a general description and request a secure way to provide the details.
 
-Le moteur HTTP doit rester lié exclusivement à `127.0.0.1`. Toute modification exposant le port 17394 sur le réseau doit être considérée comme sensible.
+The HTTP engine must remain bound exclusively to `127.0.0.1`. Any change that exposes port 17394 to the network must be treated as security-sensitive.

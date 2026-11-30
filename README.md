@@ -1,80 +1,93 @@
-# OBS Clip Manager
+# Clip Manager
 
-Plugin tiers pour OBS Studio qui surveille des dossiers vidéo, affiche les clips dans un dock compact, permet de définir des points IN/OUT et assemble une sélection avec des transitions.
+Clip Manager is a third-party OBS Studio plugin that watches video folders, displays clips in a compact dock, provides non-destructive IN/OUT trimming, and exports selected clips as a montage with optional transitions.
 
-> Ce projet est indépendant et n’est ni développé, ni approuvé, ni affilié à l’OBS Project.
+> Clip Manager is an independent project and is not developed, endorsed, or affiliated with the OBS Project.
 
-## Fonctionnalités
+## Inspiration and attribution
 
-- ajout automatique des nouveaux clips et génération de miniatures;
-- sélection compacte directement dans le dock OBS;
-- découpe non destructive avec points IN/OUT;
-- numérotation persistante et indicateurs de clips coupés ou déjà exportés;
-- export de plusieurs clips avec transitions et progression;
-- remplacement atomique du fichier de sortie précédent;
-- panneau **Outils → OBS Clip Manager…** pour démarrer/arrêter le moteur et consulter son utilisation CPU/mémoire.
+Clip Manager was inspired by [urzlab's Clipmaster desktop application](https://urzlab.com/clipmaster/) and its clip library, trimming, and montage workflow. Clip Manager is an independent implementation and does not use, copy, or incorporate any Clipmaster code.
 
-## Compatibilité
+## Features
 
-- Windows 10 ou 11, x64;
-- OBS Studio 31.1 ou version ultérieure compatible;
-- module `obs-browser` activé (fourni avec l’installation standard d’OBS).
+- automatic discovery of new clips and thumbnail generation;
+- compact clip selection directly in an OBS dock;
+- non-destructive trimming with IN and OUT points;
+- persistent numbering and indicators for trimmed or previously exported clips;
+- multi-clip export with transitions and progress reporting;
+- automatic hardware H.264 encoding through Intel Quick Sync, NVIDIA NVENC, AMD AMF, or Windows Media Foundation, with software fallback;
+- atomic replacement of the previous output file;
+- **Tools → Clip Manager…** panel for starting or stopping the engine and viewing combined CPU, memory, and GPU usage for the engine and its FFmpeg child process.
 
-La version distribuée est autonome et inclut le moteur .NET ainsi que FFmpeg. L’utilisateur n’a pas à installer .NET ou FFmpeg séparément.
+## How it works
+
+1. Clip Manager watches the folders configured in Settings.
+2. New video files appear in the dock with a thumbnail, duration, and persistent number.
+3. Left-click a clip to add or remove it from the export queue.
+4. Right-click a clip to open the trim editor. Left-clicking the timeline moves the IN point; right-clicking moves the OUT point.
+5. The export area shows the selected clips and their total duration.
+6. Select **Export** to assemble the montage. After a successful export, the clips are marked as processed and the selection is cleared.
+
+Watch folders, the output file, transitions, and the video encoder are configured with the dock's gear button. Selecting an encoder immediately runs a real 1080p60 one-frame test. **Automatic** displays the chosen encoder along with the rejection reason for every candidate tested before it, then falls back to x264 if no compatible hardware encoder can start. FFmpeg runs at below-normal process priority so OBS Studio remains favored while streaming.
+
+## Screenshots
+
+Screenshots are stored in [`docs/images`](docs/images). See its [image guide](docs/images/README.md) for the required filenames and suggested content.
+
+<!-- Add these lines after the corresponding images are captured:
+![Clip Manager dock](docs/images/dock-overview.png)
+![Trim editor](docs/images/trim-editor.png)
+![Export progress](docs/images/export-progress.png)
+![Engine status](docs/images/engine-status.png)
+-->
+
+## Compatibility
+
+- Windows 10 or Windows 11, x64;
+- OBS Studio 31.1 or later;
+- `obs-browser` enabled, as provided by the standard OBS Studio installation.
+
+The distributed package is self-contained and includes the .NET engine and FFmpeg. Users do not need to install .NET or FFmpeg separately.
 
 ## Installation
 
-1. Téléchargez `OBS-Clip-Manager-1.0.0-windows-x64.zip` depuis la page Releases.
-2. Extrayez complètement l’archive.
-3. Fermez OBS, y compris son icône dans la zone de notification.
-4. Double-cliquez sur `Install.cmd` et acceptez la demande administrateur.
-5. Redémarrez OBS, puis ouvrez **Docks → OBS Clip Manager**.
+1. Download `Clip-Manager-1.1.0-Setup.exe` from the Releases page.
+2. Close OBS Studio completely, including its system-tray icon.
+3. Run the installer and accept the administrator prompt.
+4. Keep the proposed folder for a standard OBS installation. For portable OBS, choose `<OBS folder>\plugins\clip-manager`.
+5. Restart OBS Studio, then open **Docks → Clip Manager**.
 
-Les fichiers sont installés dans `C:\ProgramData\obs-studio\plugins\obs-clip-manager`, selon le nouveau format de plugins OBS. Les réglages et la bibliothèque sont conservés dans `%APPDATA%\obs-studio\plugin_config\obs-clip-manager`.
+For a standard installation, files are installed under `C:\ProgramData\obs-studio\plugins\clip-manager`. Settings and library data are stored under `%APPDATA%\obs-studio\plugin_config\clip-manager`.
 
-Pour une installation portable, lancez plutôt :
+An installer-free ZIP is also available. Extract its `clip-manager` folder into:
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\Install-OBS-Clip-Manager.ps1 -PortableObsPath "D:\OBS-Studio"
+```text
+C:\ProgramData\obs-studio\plugins
 ```
 
-## Désinstallation
+## Uninstallation
 
-Fermez OBS, puis double-cliquez sur `Uninstall.cmd`. Les réglages utilisateur sont conservés par défaut. Pour les supprimer également :
+Close OBS Studio, then open **Windows Settings → Apps → Installed apps → Clip Manager → Uninstall**. User settings and library data are preserved.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\Uninstall-OBS-Clip-Manager.ps1 -RemoveUserData
-```
+## Building on Windows
 
-## Utilisation
-
-- clic gauche sur un clip : ajouter ou retirer de l’exportation;
-- clic droit : ouvrir l’éditeur de découpe;
-- clic gauche sur la timeline : déplacer le point IN;
-- clic droit sur la timeline : déplacer le point OUT;
-- **Exporter** : produire le montage et vider la sélection après réussite.
-
-Les dossiers surveillés, le fichier de sortie et la transition se règlent avec l’icône d’engrenage du dock.
-
-## Compilation sous Windows
-
-Prérequis : Visual Studio 2022 avec C++, CMake 3.30, SDK Windows, .NET SDK 8 et une copie redistribuable de `ffmpeg.exe`.
+Requirements: Visual Studio 2022 with C++, CMake 3.30, Windows SDK, .NET SDK 8, Inno Setup 7, and a redistributable copy of `ffmpeg.exe`.
 
 ```powershell
-dotnet publish .\engine\OBSClipManager.Engine.csproj -c Release -r win-x64 --self-contained true -o .\data\engine
+dotnet publish .\engine\ClipManager.Engine.csproj -c Release -r win-x64 --self-contained true -o .\data\engine
 cmake --preset windows-x64
 cmake --build --preset windows-x64 --config Release
-powershell -File .\scripts\Build-Release.ps1 -FfmpegPath C:\outils\ffmpeg.exe
+powershell -File .\scripts\Build-Release.ps1 -FfmpegPath C:\tools\ffmpeg.exe
 ```
 
-## Confidentialité
+## Privacy
 
-Le plugin fonctionne localement. Son serveur écoute uniquement sur `127.0.0.1:17394`; aucun clip ni renseignement d’utilisation n’est envoyé à un service externe.
+Clip Manager operates locally. Its helper server listens only on `127.0.0.1:17394`; no clips or usage information are sent to an external service.
 
-## Licence et composants tiers
+## License and third-party components
 
-Le plugin est publié sous GPL-2.0. Consultez [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) avant de redistribuer le paquet, particulièrement les obligations liées au binaire FFmpeg choisi.
+Clip Manager is released under GPL-2.0. Review [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) before redistributing a package, particularly the obligations associated with the selected FFmpeg binary.
 
-## Déclaration d’assistance IA
+## AI assistance disclosure
 
-Des outils d’IA générative ont été utilisés de façon importante pour assister la conception, l’écriture du code, le débogage et la documentation. Le mainteneur doit relire, tester et assumer chaque version publiée. Cette déclaration doit être conservée lors de toute soumission aux ressources communautaires OBS.
+Generative AI tools were used substantially to assist with design, code, debugging, documentation, and visual asset creation. The maintainer reviews, tests, and takes responsibility for every published release. This disclosure must remain present in community resource submissions.

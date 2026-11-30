@@ -15,7 +15,7 @@
             "label": "Pre-Built obs-deps",
             "hashes": {
                 "macos": "495687e63383d1a287684b6e2e9bfe246bb8f156fe265926afb1a325af1edd2a",
-                "windows-x64": "c8c642c1070dc31ce9a0f1e4cef5bb992f4bff4882255788b5da12129e85caa7"
+                "windows-x64": "c8c642c1070dc31ce5a0f1e4cef5bb992f4bff4882255788b5da12129e85caa7"
             }
         },
         "qt6": {
@@ -33,13 +33,13 @@
     },
     "platformConfig": {
         "macos": {
-        "bundleId": "com.obsclipmanager.plugin"
+        "bundleId": "com.clipmanager.plugin"
         }
     },
-    "name": "obs-clip-manager",
-    "displayName": "OBS Clip Manager",
-    "version": "1.0.0",
-    "author": "Raphael 'Barniques' Dumont",
+    "name": "clip-manager",
+    "displayName": "Clip Manager",
+    "version": "1.1.0",
+    "author": "Clip Manager Contributors",
     "website": "",
     "email": ""
 }

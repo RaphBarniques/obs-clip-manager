@@ -41,10 +41,15 @@ private:
   QLabel *uptimeLabel_ = nullptr;
   QLabel *memoryLabel_ = nullptr;
   QLabel *cpuLabel_ = nullptr;
+  QLabel *gpuLabel_ = nullptr;
   QPushButton *startButton_ = nullptr;
   QPushButton *stopButton_ = nullptr;
   QElapsedTimer uptime_;
   QElapsedTimer sampleClock_;
   quint64 lastCpuTime_ = 0;
   qint64 lastSampleMs_ = 0;
+#ifdef _WIN32
+  void *gpuQuery_ = nullptr;
+  void *gpuCounter_ = nullptr;
+#endif
 };
