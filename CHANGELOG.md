@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.1 — 2026-12-01
+
+- replaced the two-stage export pipeline with a faster single-pass video and audio graph;
+- preserved native clip resolution and frame rate when inputs match, avoiding unnecessary scaling and FPS conversion;
+- added a lighter no-transition concat mode while retaining frame-accurate trimming;
+- benchmarked available encoders in Auto mode and displayed measured throughput in a compact info tooltip;
+- added speed-focused x264, NVENC, Quick Sync, and AMF presets with safe software fallback;
+- added a persistent purple Mute control beside Exporter and skipped the complete audio pipeline when enabled;
+- added elapsed export time, reliable 100% completion reporting, and corrected tooltip hover behavior;
+- improved the installer for in-place upgrades, preserved user data, removed the README prompt, and added warned OBS shutdown handling.
+
 ## 1.1.0 — 2026-11-30
 
 - translated the public documentation to English;

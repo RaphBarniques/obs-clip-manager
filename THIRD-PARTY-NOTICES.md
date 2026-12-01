@@ -16,7 +16,7 @@ The engine is built with .NET 8, distributed by Microsoft under the MIT license.
 
 ## FFmpeg
 
-The 1.1.0 package includes the FFmpeg 9.1 Essentials Build from Gyan.dev. This static build is licensed under GPLv3. Its original archive has SHA-256 `b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd` and corresponds to FFmpeg commit `74e4393595`.
+The 1.1.1 package includes the FFmpeg 9.1 Essentials Build from Gyan.dev. This static build is licensed under GPLv3. Its original archive has SHA-256 `b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd` and corresponds to FFmpeg commit `74e4393595`.
 
 - binary: <https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip>
 - corresponding source: <https://github.com/FFmpeg/FFmpeg/tree/74e4393595>

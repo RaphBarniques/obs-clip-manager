@@ -1,8 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #define AppVersion "1.1.1"
 #endif
 #ifndef PackageRoot
-  #define PackageRoot "..\release\Clip-Manager-1.1.0-windows-x64"
+  #define PackageRoot "..\release\Clip-Manager-1.1.1-windows-x64"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\release"
@@ -23,7 +23,6 @@ DefaultGroupName=Clip Manager
 DisableProgramGroupPage=yes
 DisableReadyMemo=no
 LicenseFile=..\LICENSE
-InfoBeforeFile=..\README.md
 OutputDir={#OutputDir}
 OutputBaseFilename=Clip-Manager-{#AppVersion}-Setup
 Compression=lzma2/max
@@ -63,6 +62,72 @@ begin
     '/C tasklist /FI "IMAGENAME eq obs64.exe" | find /I "obs64.exe" >nul',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := ResultCode = 0;
+end;
+
+function WaitForOBSExit(TimeoutMilliseconds: Integer): Boolean;
+var
+  Elapsed: Integer;
+begin
+  Elapsed := 0;
+  while IsOBSRunning and (Elapsed < TimeoutMilliseconds) do
+  begin
+    Sleep(250);
+    Elapsed := Elapsed + 250;
+  end;
+  Result := not IsOBSRunning;
+end;
+
+procedure CloseOBS(ForceClose: Boolean);
+var
+  ResultCode: Integer;
+  Arguments: string;
+begin
+  Arguments := '/C taskkill /IM obs64.exe /T';
+  if ForceClose then
+    Arguments := Arguments + ' /F';
+  Exec(ExpandConstant('{cmd}'), Arguments, '', SW_HIDE,
+    ewWaitUntilTerminated, ResultCode);
+end;
+
+function EnsureOBSClosed(OperationName: string): Boolean;
+begin
+  Result := True;
+  if not IsOBSRunning then
+    Exit;
+
+  if MsgBox(
+    'OBS Studio doit être fermé avant ' + OperationName + '.' + #13#10 + #13#10 +
+    'Toute diffusion ou tout enregistrement actif sera interrompu.' + #13#10 +
+    'Voulez-vous fermer OBS maintenant ?',
+    mbConfirmation, MB_YESNO) <> IDYES then
+  begin
+    Result := False;
+    Exit;
+  end;
+
+  CloseOBS(False);
+  if WaitForOBSExit(8000) then
+    Exit;
+
+  if MsgBox(
+    'OBS ne répond pas à la demande de fermeture.' + #13#10 + #13#10 +
+    'Forcer sa fermeture peut faire perdre les changements non enregistrés.' + #13#10 +
+    'Voulez-vous forcer la fermeture ?',
+    mbConfirmation, MB_YESNO) <> IDYES then
+  begin
+    Result := False;
+    Exit;
+  end;
+
+  CloseOBS(True);
+  if not WaitForOBSExit(5000) then
+  begin
+    MsgBox(
+      'OBS Studio est toujours en cours d''exécution. ' +
+      'L''opération ne peut pas continuer.',
+      mbError, MB_OK);
+    Result := False;
+  end;
 end;
 
 function NextVersionPart(var Version: string): Integer;
@@ -129,26 +194,12 @@ begin
     Result := False;
     Exit;
   end;
-  if IsOBSRunning then
-  begin
-    MsgBox(
-      'OBS Studio est encore ouvert, possiblement dans la zone de notification.' + #13#10 +
-      'Fermez complètement OBS avant de poursuivre l''installation.',
-      mbError, MB_OK);
-    Result := False;
-  end;
+  Result := EnsureOBSClosed('de poursuivre l''installation');
 end;
 
 function InitializeUninstall: Boolean;
 begin
-  Result := True;
-  if IsOBSRunning then
-  begin
-    MsgBox(
-      'OBS Studio est encore ouvert. Fermez-le complètement avant de désinstaller Clip Manager.',
-      mbError, MB_OK);
-    Result := False;
-  end;
+  Result := EnsureOBSClosed('de désinstaller Clip Manager');
 end;
 
 procedure InitializeWizard;

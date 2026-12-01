@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -16,6 +17,7 @@ app.MapPost("/api/clips/{id}/toggle", async (string id, ClipLibrary lib) => awai
 app.MapPost("/api/clips/{id}/trim", async (string id, TrimRequest trim, ClipLibrary lib) => await lib.Trim(id, trim));
 app.MapPost("/api/export", async (ExportRequest req, ClipLibrary lib) => await lib.Export(req));
 app.MapGet("/api/export/status", (ClipLibrary lib) => lib.ExportStatus());
+app.MapPost("/api/export/mute", async (MuteRequest req, ClipLibrary lib) => await lib.SetMute(req.Muted));
 app.MapPost("/api/rescan", async (ClipLibrary lib) => { await lib.Scan(); return Results.Ok(); });
 app.MapGet("/api/settings", (ClipLibrary lib) => lib.GetSettings());
 app.MapPost("/api/settings", async (DockSettings value, ClipLibrary lib) => await lib.SetSettings(value));
@@ -26,10 +28,12 @@ app.Run();
 
 record TrimRequest(double In, double Out);
 record ExportRequest(string Transition = "", double TransitionDuration = .45);
-record DockSettings(string Transition, List<string> WatchFolders, string OutputPath = "", string VideoEncoder = "auto");
+record MuteRequest(bool Muted);
+record DockSettings(string Transition, List<string> WatchFolders, string OutputPath = "", string VideoEncoder = "auto", bool MuteExport = false);
 record ClipItem(string Id, string Name, string Path, double Duration, double In, double Out, bool Selected, bool Modified, DateTime CreatedUtc, string Thumb, int Number = 0);
 record VideoEncoder(string Id, string Label, string PixelFormat, string[] Arguments);
-record EncoderTest(string Id, string Label, bool Available, string Reason = "");
+record EncoderTest(string Id, string Label, bool Available, string Reason = "", double FramesPerSecond = 0);
+record VideoShape(int Width, int Height, double FramesPerSecond);
 
 sealed class ClipLibrary : BackgroundService
 {
@@ -44,6 +48,10 @@ sealed class ClipLibrary : BackgroundService
     readonly JsonSerializerOptions json = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     readonly List<FileSystemWatcher> watchers = [];
     readonly HashSet<string> lastExported = new(StringComparer.OrdinalIgnoreCase);
+    readonly ConcurrentDictionary<string, VideoShape> videoShapes = new(StringComparer.OrdinalIgnoreCase);
+    VideoEncoder? cachedAutoEncoder;
+    IReadOnlyList<EncoderTest> cachedAutoTests = [];
+    DateTime cachedAutoTestedUtc;
     string ClipDir => Path.Combine(root, "clips");
     string OutputDir => Path.Combine(root, "output");
     string ThumbDir => Path.Combine(ClipDir, "thumbnails-clip-manager");
@@ -51,7 +59,7 @@ sealed class ClipLibrary : BackgroundService
     string ConfigPath => Path.Combine(root, "clip-manager-settings.json");
     string LastExportPath => Path.Combine(root, "clip-manager-last-export.json");
     string Ffmpeg => FindFfmpeg();
-    DockSettings config = new("fade", [], "", "auto");
+    DockSettings config = new("fade", [], "", "auto", false);
     string OutputFile => string.IsNullOrWhiteSpace(config.OutputPath) ? Path.Combine(OutputDir, "output.mkv") : Path.GetFullPath(config.OutputPath);
 
     static string FindDataRoot()
@@ -121,7 +129,7 @@ sealed class ClipLibrary : BackgroundService
     {
         var list = clips.Values.OrderByDescending(x => x.CreatedUtc).ToArray();
         var items = list.Select(x => new { x.Id, x.Name, x.Path, x.Duration, x.In, x.Out, x.Selected, x.Modified, x.CreatedUtc, x.Thumb, x.Number, Exported = lastExported.Contains(x.Id) });
-        return new { clips = items, selectedDuration = list.Where(x => x.Selected).Sum(x => x.Out - x.In), selectedCount = list.Count(x => x.Selected), output = OutputFile };
+        return new { clips = items, selectedDuration = list.Where(x => x.Selected).Sum(x => x.Out - x.In), selectedCount = list.Count(x => x.Selected), output = OutputFile, muteExport = config.MuteExport };
     }
     public object ExportStatus() { lock (progressGate) return new { progress = exportProgress, phase = exportPhase, exporting }; }
     void SetProgress(double value, string phase, bool? active = null) { lock (progressGate) { exportProgress = Math.Clamp(value, 0, 100); exportPhase = phase; if (active.HasValue) exporting = active.Value; } }
@@ -152,10 +160,17 @@ sealed class ClipLibrary : BackgroundService
         }
     }
     public DockSettings GetSettings() => config;
+    public async Task<IResult> SetMute(bool muted)
+    {
+        config = config with { MuteExport = muted };
+        await File.WriteAllTextAsync(ConfigPath, JsonSerializer.Serialize(config, json));
+        return Results.Ok(new { muteExport = config.MuteExport });
+    }
     public async Task<IResult> SetSettings(DockSettings value)
     {
         var output = string.IsNullOrWhiteSpace(value.OutputPath) ? Path.Combine(OutputDir, "output.mkv") : Path.GetFullPath(value.OutputPath);
-        config = new(SafeTransition(value.Transition), value.WatchFolders.Where(x => !string.IsNullOrWhiteSpace(x)).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList(), output, SafeEncoder(value.VideoEncoder));
+        config = new(SafeTransition(value.Transition), value.WatchFolders.Where(x => !string.IsNullOrWhiteSpace(x)).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList(), output, SafeEncoder(value.VideoEncoder), value.MuteExport);
+        cachedAutoEncoder = null; cachedAutoTests = []; cachedAutoTestedUtc = default;
         await File.WriteAllTextAsync(ConfigPath, JsonSerializer.Serialize(config, json)); ConfigureWatchers(); return Results.Ok(config);
     }
 
@@ -195,6 +210,21 @@ sealed class ClipLibrary : BackgroundService
         var m = System.Text.RegularExpressions.Regex.Match(output, @"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)");
         return m.Success ? int.Parse(m.Groups[1].Value) * 3600 + int.Parse(m.Groups[2].Value) * 60 + double.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture) : 0;
     }
+    async Task<VideoShape?> ProbeShape(string path)
+    {
+        if (videoShapes.TryGetValue(path, out var cached)) return cached;
+        var output = await Run(Ffmpeg, ["-i", path], true);
+        var match = System.Text.RegularExpressions.Regex.Match(output,
+            @"Video:[^\r\n]*?\b(\d{2,5})x(\d{2,5})\b[^\r\n]*?\b(\d+(?:\.\d+)?)\s+fps\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!match.Success) return null;
+        var shape = new VideoShape(
+            int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture),
+            int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture),
+            double.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture));
+        videoShapes[path] = shape;
+        return shape;
+    }
     public async Task<IResult> Toggle(string id)
     {
         if (!clips.TryGetValue(id, out var c)) return Results.NotFound();
@@ -214,63 +244,118 @@ sealed class ClipLibrary : BackgroundService
         if (selected.Count == 0) return Results.BadRequest("Aucun clip sélectionné.");
         await gate.WaitAsync();
         SetProgress(0, "Préparation…", true);
+        var stopwatch = Stopwatch.StartNew();
         try
         {
             var encoder = await ResolveEncoder();
             SetProgress(1, $"Encodeur : {encoder.Label}", true);
+            var shapes = await Task.WhenAll(selected.Select(x => ProbeShape(x.Path)));
+            var targetShape = shapes.FirstOrDefault(x => x is not null) ?? new VideoShape(1920, 1080, 60);
             var destinationDir = Path.GetDirectoryName(OutputFile)!; Directory.CreateDirectory(destinationDir);
-            var tmpDir = Path.Combine(destinationDir, ".clip-manager-work"); Directory.CreateDirectory(tmpDir);
-            var parts = new List<string>();
+            var finalTmp = Path.Combine(destinationDir, $".{Path.GetFileNameWithoutExtension(OutputFile)}.new{Path.GetExtension(OutputFile)}");
+            var args = new List<string> { "-y" };
+            foreach (var clip in selected)
+            {
+                args.AddRange(["-ss", F(clip.In), "-t", F(clip.Out - clip.In), "-i", clip.Path]);
+            }
+            var filter = new StringBuilder();
             for (var i = 0; i < selected.Count; i++)
             {
-                var part = Path.Combine(tmpDir, $"part-{i:000}.mkv"); parts.Add(part); var c = selected[i];
-                var baseProgress = i * 70.0 / selected.Count; var span = 70.0 / selected.Count;
-                var args = new List<string> { "-y", "-ss", F(c.In), "-to", F(c.Out), "-i", c.Path, "-map", "0:v:0", "-map", "0:a?", "-vf", $"scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=60,setsar=1,format={encoder.PixelFormat}" };
-                args.AddRange(encoder.Arguments); args.AddRange(["-c:a", "aac", "-ar", "48000", "-ac", "2", "-progress", "pipe:1", "-nostats", part]);
-                await RunProgress(Ffmpeg, args, c.Out - c.In, fraction => SetProgress(baseProgress + span * fraction, $"Clip {i + 1}/{selected.Count} · {encoder.Label}"));
+                var duration = selected[i].Out - selected[i].In;
+                var shape = shapes[i];
+                var normalize = shape is null || shape.Width != targetShape.Width || shape.Height != targetShape.Height || Math.Abs(shape.FramesPerSecond - targetShape.FramesPerSecond) > .01;
+                filter.Append($"[{i}:v]");
+                if (normalize) filter.Append($"scale={targetShape.Width}:{targetShape.Height}:force_original_aspect_ratio=decrease,pad={targetShape.Width}:{targetShape.Height}:(ow-iw)/2:(oh-ih)/2,fps={F(targetShape.FramesPerSecond)},");
+                filter.Append($"setsar=1,settb=AVTB,setpts=PTS-STARTPTS,format={encoder.PixelFormat}[clipv{i}];");
+                if (!config.MuteExport) filter.Append($"[{i}:a]aresample=48000,atrim=duration={F(duration)},asetpts=PTS-STARTPTS[clipa{i}];");
             }
-            var finalTmp = Path.Combine(destinationDir, $".{Path.GetFileNameWithoutExtension(OutputFile)}.new{Path.GetExtension(OutputFile)}");
-            if (parts.Count == 1) { SetProgress(85, "Finalisation…"); await Run(Ffmpeg, ["-y", "-i", parts[0], "-c", "copy", finalTmp]); }
+            var expected = selected.Sum(x => x.Out - x.In);
+            string videoOut;
+            string audioOut = "";
+            if (selected.Count == 1)
+            {
+                videoOut = "clipv0";
+                if (!config.MuteExport) audioOut = "clipa0";
+            }
             else
             {
-                var args = new List<string> { "-y" }; foreach (var p in parts) { args.Add("-i"); args.Add(p); }
-                var d = Math.Clamp(req.TransitionDuration, .1, 2); var filter = ""; var offset = selected[0].Out - selected[0].In - d;
+                var d = Math.Clamp(req.TransitionDuration, .1, 2);
                 var transition = string.IsNullOrWhiteSpace(req.Transition) ? config.Transition : SafeTransition(req.Transition);
-                for (var i = 1; i < parts.Count; i++) { var input = i == 1 ? "[0:v]" : $"[v{i-1}]"; filter += $"{input}[{i}:v]xfade=transition={transition}:duration={F(d)}:offset={F(offset)}[v{i}];"; offset += selected[i].Out - selected[i].In - d; }
-                filter += $"[v{parts.Count-1}]format={encoder.PixelFormat}[vout];";
-                filter += string.Join("", Enumerable.Range(0, parts.Count).Select(i => $"[{i}:a]")) + $"concat=n={parts.Count}:v=0:a=1[a]";
-                args.AddRange(["-filter_complex", filter, "-map", "[vout]", "-map", "[a]"]); args.AddRange(encoder.Arguments); args.AddRange(["-c:a", "aac", "-progress", "pipe:1", "-nostats", finalTmp]);
-                var expected = selected.Sum(x => x.Out - x.In) - (selected.Count - 1) * d;
-                await RunProgress(Ffmpeg, args, expected, fraction => SetProgress(70 + 28 * fraction, "Assemblage et transitions…"));
+                if (transition == "none")
+                {
+                    filter.Append(string.Join("", Enumerable.Range(0, selected.Count).Select(i => $"[clipv{i}]")) + $"concat=n={selected.Count}:v=1:a=0[vconcat];");
+                    videoOut = "vconcat";
+                    if (!config.MuteExport)
+                    {
+                        filter.Append(string.Join("", Enumerable.Range(0, selected.Count).Select(i => $"[clipa{i}]")) + $"concat=n={selected.Count}:v=0:a=1[aconcat];");
+                        audioOut = "aconcat";
+                    }
+                }
+                else
+                {
+                    var offset = selected[0].Out - selected[0].In - d;
+                    for (var i = 1; i < selected.Count; i++)
+                    {
+                        var input = i == 1 ? "[clipv0]" : $"[v{i - 1}]";
+                        filter.Append($"{input}[clipv{i}]xfade=transition={transition}:duration={F(d)}:offset={F(offset)}[v{i}];");
+                        if (!config.MuteExport)
+                        {
+                            var audioInput = i == 1 ? "[clipa0]" : $"[a{i - 1}]";
+                            filter.Append($"{audioInput}[clipa{i}]acrossfade=d={F(d)}:c1=tri:c2=tri[a{i}];");
+                        }
+                        offset += selected[i].Out - selected[i].In - d;
+                    }
+                    videoOut = $"v{selected.Count - 1}";
+                    if (!config.MuteExport) audioOut = $"a{selected.Count - 1}";
+                    expected -= (selected.Count - 1) * d;
+                }
             }
+            args.AddRange(["-filter_complex", filter.ToString().TrimEnd(';'), "-map", $"[{videoOut}]"]);
+            if (!config.MuteExport) args.AddRange(["-map", $"[{audioOut}]"]);
+            args.AddRange(encoder.Arguments);
+            if (config.MuteExport) args.Add("-an");
+            else args.AddRange(["-c:a", "aac", "-ar", "48000", "-ac", "2"]);
+            args.AddRange(["-progress", "pipe:1", "-nostats", finalTmp]);
+            await RunProgress(Ffmpeg, args, expected, fraction => SetProgress(2 + 96 * fraction, $"Export en une passe · {encoder.Label}"));
             File.Move(finalTmp, OutputFile, true);
             lastExported.Clear(); foreach (var clip in selected) lastExported.Add(clip.Id);
             await File.WriteAllTextAsync(LastExportPath, JsonSerializer.Serialize(lastExported, json));
             foreach (var clip in selected) clips[clip.Id] = clip with { Selected = false };
             await Save();
-            SetProgress(100, "Terminé", false);
+            stopwatch.Stop();
+            SetProgress(100, $"Terminé · {FormatElapsed(stopwatch.Elapsed)}", false);
             return Results.Ok(new { path = OutputFile });
         }
         catch (Exception ex) { SetProgress(exportProgress, "Erreur", false); return Results.Problem(ex.Message); }
         finally { gate.Release(); }
     }
-    static string SafeTransition(string x) => new[] { "fade", "fadeblack", "fadewhite", "wipeleft", "slideright", "circleopen", "dissolve" }.Contains(x) ? x : "fade";
+    static string SafeTransition(string x) => new[] { "none", "fade", "fadeblack", "fadewhite", "wipeleft", "slideright", "circleopen", "dissolve" }.Contains(x) ? x : "fade";
     static string SafeEncoder(string? x) => new[] { "auto", "software", "qsv", "nvenc", "amf", "mf" }.Contains(x) ? x! : "auto";
-    static readonly VideoEncoder SoftwareEncoder = new("software", "Software (x264)", "yuv420p", ["-c:v", "libx264", "-preset", "veryfast", "-crf", "17"]);
+    static readonly VideoEncoder SoftwareEncoder = new("software", "Software (x264 ultrafast)", "yuv420p", ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "17"]);
     static readonly VideoEncoder[] HardwareEncoders =
     [
-        new("qsv", "Intel Quick Sync", "nv12", ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "19"]),
-        new("nvenc", "NVIDIA NVENC", "nv12", ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0"]),
-        new("amf", "AMD AMF", "nv12", ["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "18", "-qp_p", "20", "-qp_b", "22"]),
+        new("qsv", "Intel Quick Sync", "nv12", ["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "19"]),
+        new("nvenc", "NVIDIA NVENC", "nv12", ["-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ll", "-multipass", "disabled", "-rc", "vbr", "-cq", "19", "-b:v", "0"]),
+        new("amf", "AMD AMF", "nv12", ["-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "18", "-qp_p", "20", "-qp_b", "22"]),
         new("mf", "Windows Hardware", "nv12", ["-c:v", "h264_mf", "-hw_encoding", "1", "-rate_control", "quality", "-quality", "80", "-scenario", "archive"])
     ];
     async Task<VideoEncoder> ResolveEncoder()
     {
         var requested = SafeEncoder(config.VideoEncoder);
         if (requested == "software") return SoftwareEncoder;
-        var candidates = requested == "auto" ? HardwareEncoders : HardwareEncoders.Where(x => x.Id == requested);
-        foreach (var candidate in candidates) if ((await TestEncoder(candidate)).Available) return candidate;
+        if (requested == "auto") return (await BenchmarkAuto(false)).Encoder;
+        foreach (var candidate in HardwareEncoders.Where(x => x.Id == requested)) if ((await TestEncoder(candidate)).Available) return candidate;
         return SoftwareEncoder;
+    }
+    async Task<(VideoEncoder Encoder, IReadOnlyList<EncoderTest> Tests)> BenchmarkAuto(bool force)
+    {
+        if (!force && cachedAutoEncoder is not null && DateTime.UtcNow - cachedAutoTestedUtc < TimeSpan.FromMinutes(10)) return (cachedAutoEncoder, cachedAutoTests);
+        var encoders = HardwareEncoders.Append(SoftwareEncoder).ToArray();
+        var tests = new List<EncoderTest>();
+        foreach (var encoder in encoders) tests.Add(await TestEncoder(encoder));
+        var chosenTest = tests.Where(x => x.Available).OrderByDescending(x => x.FramesPerSecond).First();
+        cachedAutoEncoder = encoders.First(x => x.Id == chosenTest.Id); cachedAutoTests = tests; cachedAutoTestedUtc = DateTime.UtcNow;
+        return (cachedAutoEncoder, cachedAutoTests);
     }
     public async Task<object> TestEncoders(string? requestedValue)
     {
@@ -278,9 +363,18 @@ sealed class ClipLibrary : BackgroundService
         await encoderTestGate.WaitAsync();
         try
         {
-            if (requested == "software") return new { requested, chosen = SoftwareEncoder.Id, chosenLabel = SoftwareEncoder.Label, fallback = false, tests = new[] { new EncoderTest(SoftwareEncoder.Id, SoftwareEncoder.Label, true) } };
+            if (requested == "auto")
+            {
+                var benchmark = await BenchmarkAuto(true);
+                return new { requested, chosen = benchmark.Encoder.Id, chosenLabel = benchmark.Encoder.Label, fallback = false, tests = benchmark.Tests };
+            }
+            if (requested == "software")
+            {
+                var test = await TestEncoder(SoftwareEncoder);
+                return new { requested, chosen = SoftwareEncoder.Id, chosenLabel = SoftwareEncoder.Label, fallback = false, tests = new[] { test } };
+            }
             var tests = new List<EncoderTest>();
-            var candidates = requested == "auto" ? HardwareEncoders : HardwareEncoders.Where(x => x.Id == requested);
+            var candidates = HardwareEncoders.Where(x => x.Id == requested);
             foreach (var candidate in candidates)
             {
                 var result = await TestEncoder(candidate); tests.Add(result);
@@ -293,10 +387,13 @@ sealed class ClipLibrary : BackgroundService
     }
     async Task<EncoderTest> TestEncoder(VideoEncoder encoder)
     {
-        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=60:d=0.02", "-frames:v", "1", "-vf", $"format={encoder.PixelFormat}" };
+        const int frames = 60;
+        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60:d=1", "-frames:v", frames.ToString(CultureInfo.InvariantCulture), "-vf", $"format={encoder.PixelFormat}" };
         args.AddRange(encoder.Arguments); args.AddRange(["-an", "-f", "null", "-"]);
-        var p = StartProcess(Ffmpeg, args); var stderrTask = p.StandardError.ReadToEndAsync(); var stdoutTask = p.StandardOutput.ReadToEndAsync(); await p.WaitForExitAsync(); var stderr = await stderrTask; await stdoutTask;
-        return p.ExitCode == 0 ? new(encoder.Id, encoder.Label, true) : new(encoder.Id, encoder.Label, false, EncoderFailure(stderr));
+        var stopwatch = Stopwatch.StartNew();
+        var p = StartProcess(Ffmpeg, args); var stderrTask = p.StandardError.ReadToEndAsync(); var stdoutTask = p.StandardOutput.ReadToEndAsync(); await p.WaitForExitAsync(); stopwatch.Stop(); var stderr = await stderrTask; await stdoutTask;
+        var fps = frames / Math.Max(.001, stopwatch.Elapsed.TotalSeconds);
+        return p.ExitCode == 0 ? new(encoder.Id, encoder.Label, true, "", Math.Round(fps, 1)) : new(encoder.Id, encoder.Label, false, EncoderFailure(stderr));
     }
     static string EncoderFailure(string stderr)
     {
@@ -310,6 +407,7 @@ sealed class ClipLibrary : BackgroundService
             ?? "Encoder could not be started.";
         return preferred.Length > 300 ? preferred[..300] : preferred;
     }
+    static string FormatElapsed(TimeSpan elapsed) => elapsed.ToString(elapsed.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss\.f", CultureInfo.InvariantCulture);
     static string F(double x) => x.ToString("0.###", CultureInfo.InvariantCulture);
     async Task Save() => await File.WriteAllTextAsync(DbPath, JsonSerializer.Serialize(clips.Values, json));
     static Process StartProcess(string exe, IEnumerable<string> args)
