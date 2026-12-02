@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0 — 2026-12-01
+
+- added Performance, Balanced, and Low Impact export-load profiles;
+- paced Balanced exports at roughly 4× real time and Low Impact exports at roughly 2× real time;
+- limited filter and x264 thread usage in the lower-impact profiles to preserve streaming headroom;
+- added automatic English/French interface localization with a persistent manual language override;
+- translated dock controls, settings, tooltips, clip badges, errors, and export progress;
+- kept compact clip cards stable across languages by displaying duration values without a text prefix;
+- preserved legacy Low Impact settings during migration to the new three-level control.
+
 ## 1.1.1 — 2026-12-01
 
 - replaced the two-stage export pipeline with a faster single-pass video and audio graph;

@@ -29,7 +29,7 @@ app.Run();
 record TrimRequest(double In, double Out);
 record ExportRequest(string Transition = "", double TransitionDuration = .45);
 record MuteRequest(bool Muted);
-record DockSettings(string Transition, List<string> WatchFolders, string OutputPath = "", string VideoEncoder = "auto", bool MuteExport = false);
+record DockSettings(string Transition, List<string> WatchFolders, string OutputPath = "", string VideoEncoder = "auto", bool MuteExport = false, bool LowImpact = false, string PerformanceMode = "");
 record ClipItem(string Id, string Name, string Path, double Duration, double In, double Out, bool Selected, bool Modified, DateTime CreatedUtc, string Thumb, int Number = 0);
 record VideoEncoder(string Id, string Label, string PixelFormat, string[] Arguments);
 record EncoderTest(string Id, string Label, bool Available, string Reason = "", double FramesPerSecond = 0);
@@ -59,7 +59,7 @@ sealed class ClipLibrary : BackgroundService
     string ConfigPath => Path.Combine(root, "clip-manager-settings.json");
     string LastExportPath => Path.Combine(root, "clip-manager-last-export.json");
     string Ffmpeg => FindFfmpeg();
-    DockSettings config = new("fade", [], "", "auto", false);
+    DockSettings config = new("fade", [], "", "auto", false, false);
     string OutputFile => string.IsNullOrWhiteSpace(config.OutputPath) ? Path.Combine(OutputDir, "output.mkv") : Path.GetFullPath(config.OutputPath);
 
     static string FindDataRoot()
@@ -169,7 +169,8 @@ sealed class ClipLibrary : BackgroundService
     public async Task<IResult> SetSettings(DockSettings value)
     {
         var output = string.IsNullOrWhiteSpace(value.OutputPath) ? Path.Combine(OutputDir, "output.mkv") : Path.GetFullPath(value.OutputPath);
-        config = new(SafeTransition(value.Transition), value.WatchFolders.Where(x => !string.IsNullOrWhiteSpace(x)).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList(), output, SafeEncoder(value.VideoEncoder), value.MuteExport);
+        var performanceMode = SafePerformanceMode(value.PerformanceMode, value.LowImpact);
+        config = new(SafeTransition(value.Transition), value.WatchFolders.Where(x => !string.IsNullOrWhiteSpace(x)).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList(), output, SafeEncoder(value.VideoEncoder), value.MuteExport, false, performanceMode);
         cachedAutoEncoder = null; cachedAutoTests = []; cachedAutoTestedUtc = default;
         await File.WriteAllTextAsync(ConfigPath, JsonSerializer.Serialize(config, json)); ConfigureWatchers(); return Results.Ok(config);
     }
@@ -253,9 +254,12 @@ sealed class ClipLibrary : BackgroundService
             var targetShape = shapes.FirstOrDefault(x => x is not null) ?? new VideoShape(1920, 1080, 60);
             var destinationDir = Path.GetDirectoryName(OutputFile)!; Directory.CreateDirectory(destinationDir);
             var finalTmp = Path.Combine(destinationDir, $".{Path.GetFileNameWithoutExtension(OutputFile)}.new{Path.GetExtension(OutputFile)}");
+            var performanceMode = SafePerformanceMode(config.PerformanceMode, config.LowImpact);
             var args = new List<string> { "-y" };
             foreach (var clip in selected)
             {
+                if (performanceMode == "balanced") args.AddRange(["-readrate", "4"]);
+                else if (performanceMode == "low") args.AddRange(["-readrate", "2"]);
                 args.AddRange(["-ss", F(clip.In), "-t", F(clip.Out - clip.In), "-i", clip.Path]);
             }
             var filter = new StringBuilder();
@@ -310,13 +314,16 @@ sealed class ClipLibrary : BackgroundService
                     expected -= (selected.Count - 1) * d;
                 }
             }
+            if (performanceMode == "balanced") args.AddRange(["-filter_complex_threads", "4"]);
+            else if (performanceMode == "low") args.AddRange(["-filter_complex_threads", "2"]);
             args.AddRange(["-filter_complex", filter.ToString().TrimEnd(';'), "-map", $"[{videoOut}]"]);
             if (!config.MuteExport) args.AddRange(["-map", $"[{audioOut}]"]);
-            args.AddRange(encoder.Arguments);
+            AddEncoderArguments(args, encoder);
             if (config.MuteExport) args.Add("-an");
             else args.AddRange(["-c:a", "aac", "-ar", "48000", "-ac", "2"]);
             args.AddRange(["-progress", "pipe:1", "-nostats", finalTmp]);
-            await RunProgress(Ffmpeg, args, expected, fraction => SetProgress(2 + 96 * fraction, $"Export en une passe · {encoder.Label}"));
+            var impactLabel = performanceMode switch { "balanced" => " · équilibré", "low" => " · faible impact", _ => " · performance" };
+            await RunProgress(Ffmpeg, args, expected, fraction => SetProgress(2 + 96 * fraction, $"Export en une passe · {encoder.Label}{impactLabel}"));
             File.Move(finalTmp, OutputFile, true);
             lastExported.Clear(); foreach (var clip in selected) lastExported.Add(clip.Id);
             await File.WriteAllTextAsync(LastExportPath, JsonSerializer.Serialize(lastExported, json));
@@ -331,6 +338,7 @@ sealed class ClipLibrary : BackgroundService
     }
     static string SafeTransition(string x) => new[] { "none", "fade", "fadeblack", "fadewhite", "wipeleft", "slideright", "circleopen", "dissolve" }.Contains(x) ? x : "fade";
     static string SafeEncoder(string? x) => new[] { "auto", "software", "qsv", "nvenc", "amf", "mf" }.Contains(x) ? x! : "auto";
+    static string SafePerformanceMode(string? value, bool legacyLowImpact = false) => new[] { "performance", "balanced", "low" }.Contains(value) ? value! : legacyLowImpact ? "low" : "performance";
     static readonly VideoEncoder SoftwareEncoder = new("software", "Software (x264 ultrafast)", "yuv420p", ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "17"]);
     static readonly VideoEncoder[] HardwareEncoders =
     [
@@ -389,11 +397,22 @@ sealed class ClipLibrary : BackgroundService
     {
         const int frames = 60;
         var args = new List<string> { "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=60:d=1", "-frames:v", frames.ToString(CultureInfo.InvariantCulture), "-vf", $"format={encoder.PixelFormat}" };
-        args.AddRange(encoder.Arguments); args.AddRange(["-an", "-f", "null", "-"]);
+        var performanceMode = SafePerformanceMode(config.PerformanceMode, config.LowImpact);
+        if (performanceMode == "balanced") args.AddRange(["-filter_threads", "4"]);
+        else if (performanceMode == "low") args.AddRange(["-filter_threads", "2"]);
+        AddEncoderArguments(args, encoder); args.AddRange(["-an", "-f", "null", "-"]);
         var stopwatch = Stopwatch.StartNew();
         var p = StartProcess(Ffmpeg, args); var stderrTask = p.StandardError.ReadToEndAsync(); var stdoutTask = p.StandardOutput.ReadToEndAsync(); await p.WaitForExitAsync(); stopwatch.Stop(); var stderr = await stderrTask; await stdoutTask;
         var fps = frames / Math.Max(.001, stopwatch.Elapsed.TotalSeconds);
         return p.ExitCode == 0 ? new(encoder.Id, encoder.Label, true, "", Math.Round(fps, 1)) : new(encoder.Id, encoder.Label, false, EncoderFailure(stderr));
+    }
+    void AddEncoderArguments(List<string> args, VideoEncoder encoder)
+    {
+        args.AddRange(encoder.Arguments);
+        if (encoder.Id != "software") return;
+        var performanceMode = SafePerformanceMode(config.PerformanceMode, config.LowImpact);
+        if (performanceMode == "balanced") args.AddRange(["-threads", "6"]);
+        else if (performanceMode == "low") args.AddRange(["-threads", "4"]);
     }
     static string EncoderFailure(string stderr)
     {
