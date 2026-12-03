@@ -30,6 +30,8 @@ Clip Manager was inspired by [urzlab's Clipmaster desktop application](https://u
 
 Watch folders, the output file, transitions, and the video encoder are configured with the dock's gear button. Selecting an encoder immediately runs a real 1080p60 one-frame test. **Automatic** displays the chosen encoder along with the rejection reason for every candidate tested before it, then falls back to x264 if no compatible hardware encoder can start. FFmpeg runs at below-normal process priority so OBS Studio remains favored while streaming.
 
+In **Settings → Export load**, choose **Hybrid (experimental)** to reduce CPU and GPU load on compatible H.264 replays exported to MKV. Hybrid copies compatible video between edits and uses software encoding for cut edges and transitions. It verifies the finished video timeline and falls back to a full encode if necessary. The export status reports the path used.
+
 ## Screenshots
 
 Screenshots are stored in [`docs/images`](docs/images). See its [image guide](docs/images/README.md) for the required filenames and suggested content.
@@ -51,7 +53,7 @@ The distributed package is self-contained and includes the .NET engine and FFmpe
 
 ## Installation
 
-1. Download `Clip-Manager-1.2.0-Setup.exe` from the Releases page.
+1. Download `Clip-Manager-1.3.0-Setup.exe` from the Releases page.
 2. Close OBS Studio completely, including its system-tray icon.
 3. Run the installer and accept the administrator prompt.
 4. Keep the proposed folder for a standard OBS installation. For portable OBS, choose `<OBS folder>\plugins\clip-manager`.

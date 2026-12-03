@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- added an optional experimental Hybrid export profile for compatible H.264 replays and MKV output;
+- copied compatible video between edits and re-encoded trim edges and transitions with x264;
+- verified frame timestamps after joining and fell back to full encoding when validation failed;
+- reported whether each export used Hybrid, Stream copy, or Full encode.
+
 ## 1.2.0 — 2026-12-01
 
 - added Performance, Balanced, and Low Impact export-load profiles;

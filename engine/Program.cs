@@ -248,12 +248,312 @@ sealed class ClipLibrary : BackgroundService
         var stopwatch = Stopwatch.StartNew();
         try
         {
+            var outputFile = OutputFile;
+            var destinationDirectory = Path.GetDirectoryName(outputFile)!;
+            Directory.CreateDirectory(destinationDirectory);
+            var finalTmp = Path.Combine(destinationDirectory, $".{Path.GetFileNameWithoutExtension(outputFile)}.new{Path.GetExtension(outputFile)}");
+            var transition = string.IsNullOrWhiteSpace(req.Transition) ? config.Transition : SafeTransition(req.Transition);
+            double overlap = selected.Count > 1 && transition != "none" ? Math.Clamp(req.TransitionDuration, .1, 2) : 0;
+            bool copied = await TryCopyReplays(selected, transition, finalTmp, config.MuteExport);
+            bool hybrid = !copied && await TrySmartRender(selected, transition, overlap, finalTmp, config.MuteExport);
+            if (!copied && !hybrid)
+                await EncodeExport(selected, req, transition, finalTmp);
+
+            File.Move(finalTmp, outputFile, true);
+            lastExported.Clear(); foreach (var clip in selected) lastExported.Add(clip.Id);
+            await File.WriteAllTextAsync(LastExportPath, JsonSerializer.Serialize(lastExported, json));
+            foreach (var clip in selected) clips[clip.Id] = clip with { Selected = false };
+            await Save();
+            stopwatch.Stop();
+            string method = hybrid ? " · Hybrid" : copied ? " · Stream copy" : HybridRequested ? " · Full encode" : "";
+            SetProgress(100, $"Terminé · {FormatElapsed(stopwatch.Elapsed)}{method}", false);
+            return Results.Ok(new { path = outputFile, strategy = copied ? "copy" : hybrid ? "hybrid" : "encode" });
+        }
+        catch (Exception ex) { SetProgress(exportProgress, "Erreur", false); return Results.Problem(ex.Message); }
+        finally { gate.Release(); }
+    }
+
+    async Task<bool> TryCopyReplays(List<ClipItem> selected, string transition, string output, bool mute)
+    {
+        if (!HybridRequested ||
+            transition != "none" || !Path.GetExtension(output).Equals(".mkv", StringComparison.OrdinalIgnoreCase) ||
+            selected.Any(clip => clip.In != 0 || clip.Out != clip.Duration ||
+                !Path.GetExtension(clip.Path).Equals(".mkv", StringComparison.OrdinalIgnoreCase) ||
+                clip.Path.IndexOfAny(['\r', '\n']) >= 0))
+            return false;
+
+        var manifest = Path.GetTempFileName();
+        try
+        {
+            string[]? signature = null;
+            foreach (var clip in selected)
+            {
+                var probe = await Run(Ffmpeg, ["-hide_banner", "-i", clip.Path], true);
+                var streams = System.Text.RegularExpressions.Regex.Matches(probe, @"(?m)^\s*Stream #0:\d+(?:\([^\r\n]*?\))?: ([^\r\n]+)")
+                    .Select(match => match.Groups[1].Value.Trim()).ToArray();
+                if (streams.Length != 2 || !streams[0].StartsWith("Video: h264 ") ||
+                    !streams[1].StartsWith("Audio: aac ") || (signature is not null && !signature.SequenceEqual(streams)))
+                    return false;
+                signature = streams;
+            }
+
+            var paths = selected.Select(clip => clip.Path.Replace('\\', '/').Replace("'", "'\\''"));
+            await File.WriteAllLinesAsync(manifest, paths.Select(path => $"file 'file:{path}'"));
+            var args = new List<string> { "-y", "-xerror", "-f", "concat", "-safe", "0",
+                "-protocol_whitelist", "file", "-i", manifest, "-map", "0:v:0" };
+            if (!mute) args.AddRange(["-map", "0:a:0"]);
+            args.AddRange(["-c", "copy", "-progress", "pipe:1", "-nostats", output]);
+            await RunProgress(Ffmpeg, args, selected.Sum(clip => clip.Duration),
+                fraction => SetProgress(2 + 96 * fraction, "Stream copy"));
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            SetProgress(0, "Préparation…");
+            return false;
+        }
+        finally { File.Delete(manifest); }
+    }
+
+    async Task<bool> TrySmartRender(List<ClipItem> clips, string transition, double overlap, string output, bool mute)
+    {
+        if (!HybridRequested ||
+            !Path.GetExtension(output).Equals(".mkv", StringComparison.OrdinalIgnoreCase) ||
+            (overlap == 0 && clips.All(c => c.In == 0 && c.Out == c.Duration)))
+            return false;
+
+        var directory = Directory.CreateTempSubdirectory("clip-manager-hybrid-");
+        var stageTimes = new Dictionary<string, (int Calls, TimeSpan Total)>();
+        try
+        {
+            var shapes = await Task.WhenAll(clips.Select(clip => ProbeShape(clip.Path)));
+            var shape = shapes[0];
+            if (shape is null || shapes.Any(candidate => candidate != shape) ||
+                shape.Width % 2 != 0 || shape.Height % 2 != 0) return false;
+
+            double fps = shape.FramesPerSecond;
+            long Frame(double time) => (long)Math.Round(time * fps);
+            string Time(long frame) => (frame / fps).ToString("0.#########", CultureInfo.InvariantCulture);
+            long blend = Frame(overlap);
+            var cuts = clips.Select(clip => (Start: Frame(clip.In), End: Frame(clip.Out))).ToArray();
+            if (cuts.Any(cut => cut.End - cut.Start <= 2 * blend)) return false;
+
+            var segments = new List<(string Path, long Frames, int[]? PresentationOrder)>();
+            long copiedFrames = 0;
+            SetProgress(2, "Hybrid export · analysing keyframes");
+            for (int i = 0; i < clips.Count; i++)
+            {
+                string input = clips[i].Path;
+                var probe = await TimedRun("Input format probes", ["-hide_banner", "-i", input], true);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(probe, @"Video: h264 \([^)]*\).*\byuv420p\b"))
+                    return false;
+
+                long start = cuts[i].Start + (i == 0 ? 0 : blend);
+                long end = cuts[i].End - (i == clips.Count - 1 ? 0 : blend);
+                var list = Path.Combine(directory.FullName, $"gop-{i}.csv");
+                await TimedRun("GOP segmentation", ["-v", "error", "-xerror", "-i", input, "-map", "0:v:0",
+                    "-c:v", "copy", "-f", "segment", "-segment_time", "0.001",
+                    "-reset_timestamps", "1", "-segment_format_options", "video_track_timescale=90000", "-segment_list", list,
+                    Path.Combine(directory.FullName, $"gop-{i}-%05d.mp4")]);
+                var candidates = new List<(string Path, long Start, long End)>();
+                foreach (string line in File.ReadLines(list))
+                {
+                    var fields = line.Split(',');
+                    if (fields.Length != 3 || !double.TryParse(fields[1], CultureInfo.InvariantCulture, out double first) ||
+                        !double.TryParse(fields[2], CultureInfo.InvariantCulture, out double last)) return false;
+                    long from = Frame(first), to = Frame(last);
+                    if (from < start || to <= from || to > end) continue;
+                    candidates.Add((Path.Combine(directory.FullName, Path.GetFileName(fields[0])), from, to));
+                }
+                long cursor = start;
+                foreach (var batch in candidates.Chunk(24))
+                {
+                    var checkArgs = new List<string> { "-v", "error", "-xerror" };
+                    foreach (var gop in batch) checkArgs.AddRange(["-i", gop.Path]);
+                    var checks = batch.Select(gop => Path.ChangeExtension(gop.Path, ".crc")).ToArray();
+                    for (int j = 0; j < batch.Length; j++)
+                        checkArgs.AddRange(["-map", $"{j}:v:0", "-c:v", "copy", "-f", "framecrc", checks[j]]);
+                    await TimedRun("GOP packet checks", checkArgs);
+                    for (int j = 0; j < batch.Length; j++)
+                    {
+                        var gop = batch[j];
+                        long frames = gop.End - gop.Start;
+                        var (timestamps, ticks) = ParseVideoTimeline(await File.ReadAllTextAsync(checks[j]));
+                        if (gop.Start < cursor || ticks <= 0 || timestamps.LongLength != frames ||
+                            timestamps.Order().Select((pts, index) => Math.Abs(pts / ticks - index / fps)).Any(error => error > .002))
+                            continue;
+                        if (gop.Start > cursor) await EncodePart(input, cursor, gop.Start - cursor);
+                        int[] presentationOrder = Enumerable.Range(0, timestamps.Length)
+                            .OrderBy(index => timestamps[index]).ToArray();
+                        segments.Add((gop.Path, frames, presentationOrder));
+                        copiedFrames += frames;
+                        cursor = gop.End;
+                    }
+                }
+                if (cursor < end) await EncodePart(input, cursor, end - cursor);
+                if (blend > 0 && i < clips.Count - 1)
+                {
+                    string part = NextPart();
+                    string frameRate = F(fps);
+                    string graph = $"[0:v]fps={frameRate},format=yuv444p,settb=AVTB,setpts=PTS-STARTPTS[a];" +
+                        $"[1:v]fps={frameRate},format=yuv444p,settb=AVTB,setpts=PTS-STARTPTS[b];" +
+                        $"[a][b]xfade=transition={transition}:duration={Time(blend)}:offset=0,format=yuv420p[v]";
+                    await TimedRun("Transition rendering", ["-v", "error", "-xerror", "-filter_complex_threads", "2",
+                        "-ss", Time(end), "-i", input, "-ss", Time(cuts[i + 1].Start), "-i", clips[i + 1].Path,
+                        "-filter_complex", graph, "-map", "[v]", "-frames:v", blend.ToString(CultureInfo.InvariantCulture),
+                        "-an", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "4", "-crf", "17",
+                        "-video_track_timescale", "90000", part]);
+                    segments.Add((part, blend, null));
+                }
+                SetProgress(5 + 75d * (i + 1) / clips.Count, "Hybrid export · rendering edits");
+            }
+            if (copiedFrames == 0)
+            {
+                Console.Error.WriteLine("Hybrid fallback: no compatible GOPs.");
+                return false;
+            }
+
+            long totalFrames = cuts.Sum(cut => cut.End - cut.Start) - blend * (clips.Count - 1);
+            var manifest = Path.Combine(directory.FullName, "video.ffconcat");
+            await File.WriteAllLinesAsync(manifest, segments.SelectMany(segment => new[] {
+                $"file '{Path.GetFileName(segment.Path)}'", $"duration {Time(segment.Frames)}" }));
+            string frameTicks = $"({F(fps)}*TB)";
+            string decodeClock = $"setts=dts=(N-16)/{frameTicks}";
+            if (segments.Sum(segment => segment.Frames) != totalFrames || totalFrames > int.MaxValue)
+                return false;
+            // Copied GOPs retain their checked reordering. Rendered parts use
+            // x264 ultrafast without B-frames, so decode and presentation order agree.
+            var shifts = new long[(int)totalFrames];
+            var decodeIndexByFrame = new int[(int)totalFrames];
+            int packetStart = 0;
+            foreach (var segment in segments)
+            {
+                int count = checked((int)segment.Frames);
+                for (int rank = 0; rank < count; rank++)
+                    decodeIndexByFrame[packetStart + rank] = packetStart + (segment.PresentationOrder?[rank] ?? rank);
+                packetStart += count;
+            }
+            var args = new List<string> { "-y", "-v", "error", "-xerror", "-f", "concat", "-i", manifest };
+            if (!mute)
+            {
+                var audioArgs = new List<string> { "-v", "error", "-xerror" };
+                var audio = new StringBuilder();
+                for (int i = 0; i < clips.Count; i++)
+                {
+                    string duration = Time(cuts[i].End - cuts[i].Start);
+                    audioArgs.AddRange(["-ss", Time(cuts[i].Start), "-t", duration, "-i", clips[i].Path]);
+                    audio.Append($"[{i}:a:0]aresample=48000,asetpts=PTS-STARTPTS,apad,atrim=duration={duration}[a{i}];");
+                }
+                if (blend == 0)
+                {
+                    audio.Append(string.Concat(Enumerable.Range(0, clips.Count).Select(i => $"[a{i}]")));
+                    audio.Append($"concat=n={clips.Count}:v=0:a=1[audio]");
+                }
+                else
+                {
+                    for (int i = 1; i < clips.Count; i++)
+                    {
+                        string previous = i == 1 ? "a0" : $"mix{i - 1}";
+                        string next = i == clips.Count - 1 ? "audio" : $"mix{i}";
+                        audio.Append($"[{previous}][a{i}]acrossfade=d={Time(blend)}[{next}];");
+                    }
+                }
+                string audioPath = Path.Combine(directory.FullName, "audio.mka");
+                audioArgs.AddRange(["-filter_complex", audio.ToString().TrimEnd(';'), "-map", "[audio]",
+                    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-avoid_negative_ts", "disabled", audioPath]);
+                await TimedRun("Audio encode", audioArgs);
+                args.AddRange(["-i", audioPath, "-map", "1:a:0", "-c:a", "copy"]);
+            }
+            // The copied GOPs can have B-frames while the rendered edges do not.
+            // Give the joined stream a continuous decode clock without moving presentation timestamps.
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var corrections = new List<string>();
+                for (int first = 0; first < shifts.Length;)
+                {
+                    int last = first + 1;
+                    while (last < shifts.Length && shifts[last] == shifts[first]) last++;
+                    if (shifts[first] != 0)
+                        corrections.Add($"+({shifts[first]})*between(N\\,{first}\\,{last - 1})");
+                    first = last;
+                }
+                if (corrections.Count > 128) return false;
+                string correctedClock = $"{decodeClock}:pts=(round(PTS*{frameTicks}){string.Concat(corrections)})/{frameTicks}";
+                await TimedRun("Mux", [..args, "-map", "0:v:0", "-c:v", "copy", "-bsf:v", correctedClock,
+                    "-avoid_negative_ts", "disabled", output]);
+                var decoded = await TimedRun("Full video verification", ["-hide_banner", "-nostats", "-xerror", "-i", output,
+                    "-map", "0:v:0", "-vf", "showinfo=checksum=0", "-fps_mode", "passthrough", "-f", "null", "-"]);
+                var decodedPts = System.Text.RegularExpressions.Regex.Matches(decoded, @"\bn:\s*\d+\s+pts:\s*-?\d+\s+pts_time:\s*(\S+)")
+                    .Select(match => double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
+                if (decodedPts.LongLength != totalFrames) return false;
+                if (decodedPts.Select((pts, index) => Math.Abs(pts - index / fps)).All(error => error <= .002))
+                {
+                    SetProgress(98, $"Hybrid export · {100d * copiedFrames / totalFrames:0}% copied");
+                    Console.WriteLine($"Hybrid export copied {copiedFrames}/{totalFrames} video frames.");
+                    return true;
+                }
+                for (int i = 0; i < decodedPts.Length; i++)
+                    shifts[decodeIndexByFrame[i]] += i - (long)Math.Round(decodedPts[i] * fps);
+            }
+            Console.Error.WriteLine("Hybrid fallback: the decoded timeline did not match the planned frame times.");
+            return false;
+
+            static (long[] Timestamps, double TicksPerSecond) ParseVideoTimeline(string packets)
+            {
+                var timeBase = System.Text.RegularExpressions.Regex.Match(packets, @"(?m)^#tb 0: (\d+)/(\d+)");
+                if (!timeBase.Success) return ([], 0);
+                double ticks = double.Parse(timeBase.Groups[2].Value, CultureInfo.InvariantCulture) /
+                    double.Parse(timeBase.Groups[1].Value, CultureInfo.InvariantCulture);
+                return (packets.Split('\n').Where(line => line.StartsWith("0,"))
+                    .Select(line => long.Parse(line.Split(',')[2], CultureInfo.InvariantCulture)).ToArray(), ticks);
+            }
+
+            string NextPart() => Path.Combine(directory.FullName, $"edit-{segments.Count:D5}.mp4");
+
+            async Task EncodePart(string path, long start, long frames)
+            {
+                string part = NextPart();
+                await TimedRun("Trim edge rendering", ["-v", "error", "-xerror", "-ss", Time(start), "-i", path,
+                    "-map", "0:v:0", "-an", "-vf", $"fps={F(fps)},format=yuv420p",
+                    "-frames:v", frames.ToString(CultureInfo.InvariantCulture), "-c:v", "libx264",
+                    "-preset", "ultrafast", "-threads", "4", "-crf", "17", "-video_track_timescale", "90000", part]);
+                segments.Add((part, frames, null));
+            }
+        }
+        catch (InvalidOperationException error)
+        {
+            Console.Error.WriteLine($"Hybrid export fallback: {error.Message}");
+            SetProgress(0, "Préparation…");
+            return false;
+        }
+        finally
+        {
+            var cleanup = Stopwatch.StartNew();
+            directory.Delete(recursive: true);
+            stageTimes["Temporary file cleanup"] = (1, cleanup.Elapsed);
+            if (Environment.GetEnvironmentVariable("CLIP_MANAGER_PROFILE_HYBRID") == "1")
+                foreach (var (stage, timing) in stageTimes)
+                    Console.Error.WriteLine($"Hybrid profile | {stage} | {timing.Calls} calls | {timing.Total.TotalSeconds.ToString("F3", CultureInfo.InvariantCulture)} s");
+        }
+
+        async Task<string> TimedRun(string stage, IEnumerable<string> args, bool allowFailure = false)
+        {
+            var timer = Stopwatch.StartNew();
+            try { return await Run(Ffmpeg, args, allowFailure); }
+            finally
+            {
+                var previous = stageTimes.GetValueOrDefault(stage);
+                stageTimes[stage] = (previous.Calls + 1, previous.Total + timer.Elapsed);
+            }
+        }
+    }
+
+    async Task EncodeExport(List<ClipItem> selected, ExportRequest req, string transition, string finalTmp)
+    {
             var encoder = await ResolveEncoder();
             SetProgress(1, $"Encodeur : {encoder.Label}", true);
             var shapes = await Task.WhenAll(selected.Select(x => ProbeShape(x.Path)));
             var targetShape = shapes.FirstOrDefault(x => x is not null) ?? new VideoShape(1920, 1080, 60);
-            var destinationDir = Path.GetDirectoryName(OutputFile)!; Directory.CreateDirectory(destinationDir);
-            var finalTmp = Path.Combine(destinationDir, $".{Path.GetFileNameWithoutExtension(OutputFile)}.new{Path.GetExtension(OutputFile)}");
             var performanceMode = SafePerformanceMode(config.PerformanceMode, config.LowImpact);
             var args = new List<string> { "-y" };
             foreach (var clip in selected)
@@ -284,7 +584,6 @@ sealed class ClipLibrary : BackgroundService
             else
             {
                 var d = Math.Clamp(req.TransitionDuration, .1, 2);
-                var transition = string.IsNullOrWhiteSpace(req.Transition) ? config.Transition : SafeTransition(req.Transition);
                 if (transition == "none")
                 {
                     filter.Append(string.Join("", Enumerable.Range(0, selected.Count).Select(i => $"[clipv{i}]")) + $"concat=n={selected.Count}:v=1:a=0[vconcat];");
@@ -324,21 +623,12 @@ sealed class ClipLibrary : BackgroundService
             args.AddRange(["-progress", "pipe:1", "-nostats", finalTmp]);
             var impactLabel = performanceMode switch { "balanced" => " · équilibré", "low" => " · faible impact", _ => " · performance" };
             await RunProgress(Ffmpeg, args, expected, fraction => SetProgress(2 + 96 * fraction, $"Export en une passe · {encoder.Label}{impactLabel}"));
-            File.Move(finalTmp, OutputFile, true);
-            lastExported.Clear(); foreach (var clip in selected) lastExported.Add(clip.Id);
-            await File.WriteAllTextAsync(LastExportPath, JsonSerializer.Serialize(lastExported, json));
-            foreach (var clip in selected) clips[clip.Id] = clip with { Selected = false };
-            await Save();
-            stopwatch.Stop();
-            SetProgress(100, $"Terminé · {FormatElapsed(stopwatch.Elapsed)}", false);
-            return Results.Ok(new { path = OutputFile });
-        }
-        catch (Exception ex) { SetProgress(exportProgress, "Erreur", false); return Results.Problem(ex.Message); }
-        finally { gate.Release(); }
     }
     static string SafeTransition(string x) => new[] { "none", "fade", "fadeblack", "fadewhite", "wipeleft", "slideright", "circleopen", "dissolve" }.Contains(x) ? x : "fade";
     static string SafeEncoder(string? x) => new[] { "auto", "software", "qsv", "nvenc", "amf", "mf" }.Contains(x) ? x! : "auto";
-    static string SafePerformanceMode(string? value, bool legacyLowImpact = false) => new[] { "performance", "balanced", "low" }.Contains(value) ? value! : legacyLowImpact ? "low" : "performance";
+    bool HybridRequested => config.PerformanceMode == "hybrid" ||
+        Environment.GetEnvironmentVariable("CLIP_MANAGER_EXPERIMENTAL_COPY") == "1";
+    static string SafePerformanceMode(string? value, bool legacyLowImpact = false) => new[] { "performance", "balanced", "low", "hybrid" }.Contains(value) ? value! : legacyLowImpact ? "low" : "performance";
     static readonly VideoEncoder SoftwareEncoder = new("software", "Software (x264 ultrafast)", "yuv420p", ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "17"]);
     static readonly VideoEncoder[] HardwareEncoders =
     [
@@ -437,9 +727,29 @@ sealed class ClipLibrary : BackgroundService
         try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
         return p;
     }
+
+    static void ReportProcessCpu(Process process)
+    {
+        if (Environment.GetEnvironmentVariable("CLIP_MANAGER_PROFILE_LOAD") != "1") return;
+        try
+        {
+            double seconds = process.TotalProcessorTime.TotalSeconds;
+            Console.Error.WriteLine($"FFmpeg CPU | {process.Id} | {seconds.ToString("F6", CultureInfo.InvariantCulture)}");
+        }
+        catch (InvalidOperationException)
+        {
+            Console.Error.WriteLine($"FFmpeg CPU unavailable | {process.Id}");
+        }
+    }
     static async Task<string> Run(string exe, IEnumerable<string> args, bool allowFailure = false)
     {
-        var p = StartProcess(exe, args); var stderr = await p.StandardError.ReadToEndAsync(); var stdout = await p.StandardOutput.ReadToEndAsync(); await p.WaitForExitAsync();
+        using var p = StartProcess(exe, args);
+        var stderrTask = p.StandardError.ReadToEndAsync();
+        var stdoutTask = p.StandardOutput.ReadToEndAsync();
+        await p.WaitForExitAsync();
+        ReportProcessCpu(p);
+        var stderr = await stderrTask;
+        var stdout = await stdoutTask;
         if (p.ExitCode != 0 && !allowFailure) throw new InvalidOperationException(stderr.Length > 1800 ? stderr[^1800..] : stderr);
         return stdout + stderr;
     }
@@ -448,6 +758,6 @@ sealed class ClipLibrary : BackgroundService
         var p = StartProcess(exe, args); var stderrTask = p.StandardError.ReadToEndAsync();
         while (await p.StandardOutput.ReadLineAsync() is { } line)
             if (line.StartsWith("out_time_ms=") && long.TryParse(line[12..], out var microseconds)) update(Math.Clamp(microseconds / 1_000_000d / Math.Max(.01, expectedSeconds), 0, 1));
-        await p.WaitForExitAsync(); var stderr = await stderrTask; if (p.ExitCode != 0) throw new InvalidOperationException(stderr.Length > 1800 ? stderr[^1800..] : stderr); update(1);
+        await p.WaitForExitAsync(); ReportProcessCpu(p); var stderr = await stderrTask; if (p.ExitCode != 0) throw new InvalidOperationException(stderr.Length > 1800 ? stderr[^1800..] : stderr); update(1);
     }
 }

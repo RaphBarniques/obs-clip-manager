@@ -33,4 +33,11 @@ $('#saveSettings').onclick=async()=>{const watchFolders=$('#watchFolders').value
 $('#mute').onclick=async()=>{const muted=!state.muteExport;state.muteExport=muted;render();try{await api('/api/export/mute',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({muted})})}catch(e){state.muteExport=!muted;render();$('#status').textContent=t('error')+e.message}};
 async function updateExportProgress(){try{const p=await api('/api/export/status');$('#progressFill').style.width=`${p.progress}%`;if(p.exporting||p.phase.startsWith('Terminé')||p.phase.startsWith('Erreur'))$('#status').textContent=`${localizePhase(p.phase)} · ${Math.round(p.progress)} %`}catch{}}
 $('#export').onclick=async()=>{const b=$('#export');b.disabled=true;$('#status').textContent=t('preparing');$('#progressFill').style.width='0%';const timer=setInterval(updateExportProgress,250);try{await api('/api/export',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({transition:'',transitionDuration:.45})});await updateExportProgress();await refresh()}catch(e){$('#status').textContent=t('error')+e.message}finally{clearInterval(timer);b.disabled=false}};
+messages.en.hybrid = 'Hybrid (experimental)';
+messages.fr.hybrid = 'Hybride (expérimental)';
+const hybridOption = document.createElement('option');
+hybridOption.value = 'hybrid';
+hybridOption.dataset.i18n = 'hybrid';
+$('#performanceMode').append(hybridOption);
+
 function esc(x){const d=document.createElement('div');d.textContent=x;return d.innerHTML}applyLanguage(languageMode);refresh();setInterval(refresh,3000);
