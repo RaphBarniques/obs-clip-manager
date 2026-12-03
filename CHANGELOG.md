@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.2
+
+- filtered the gallery to files with the OBS `Replay` filename prefix;
+- ignored existing untracked videos in external watched folders and detected new replay arrivals while the engine runs;
+- hid missing replays and cleared their export selections on refresh;
+- relinked known replays by filename when a unique match exists in the watched folders, preserving trims and clip numbers;
+- hid clips outside the watched folders.
+
 ## 1.3.1
 
 - limited Hybrid's final verification decoder to two threads to reduce the CPU spike at the end of export;

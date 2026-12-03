@@ -107,14 +107,9 @@ sealed class ClipLibrary : BackgroundService
         if (File.Exists(DbPath))
         {
             var loaded = JsonSerializer.Deserialize<List<ClipItem>>(File.ReadAllText(DbPath), json) ?? [];
-            foreach (var group in loaded.Where(x => File.Exists(x.Path)).GroupBy(x => new FileInfo(x.Path).Length))
-            {
-                var preferred = group.OrderBy(x => x.Path.StartsWith(ClipDir, StringComparison.OrdinalIgnoreCase) ? 1 : 0).First();
-                var edited = group.FirstOrDefault(x => x.Modified) ?? preferred;
-                clips[preferred.Id] = preferred with { In = edited.In, Out = edited.Out, Modified = edited.Modified, Selected = group.Any(x => x.Selected) };
-            }
-            var changed = loaded.Count != clips.Count;
-            var nextNumber = Math.Max(1, clips.Values.Max(x => x.Number) + 1);
+            foreach (var item in loaded) clips[item.Id] = item;
+            var changed = false;
+            var nextNumber = clips.Values.Select(item => item.Number).DefaultIfEmpty(0).Max() + 1;
             foreach (var item in clips.Values.Where(x => x.Number <= 0).OrderBy(x => x.CreatedUtc).ToList()) { clips[item.Id] = item with { Number = nextNumber++ }; changed = true; }
             if (changed) File.WriteAllText(DbPath, JsonSerializer.Serialize(clips.Values, json));
         }
@@ -127,7 +122,7 @@ sealed class ClipLibrary : BackgroundService
 
     public object State()
     {
-        var list = clips.Values.OrderByDescending(x => x.CreatedUtc).ToArray();
+        var list = clips.Values.Where(IsAvailable).OrderByDescending(x => x.CreatedUtc).ToArray();
         var items = list.Select(x => new { x.Id, x.Name, x.Path, x.Duration, x.In, x.Out, x.Selected, x.Modified, x.CreatedUtc, x.Thumb, x.Number, Exported = lastExported.Contains(x.Id) });
         return new { clips = items, selectedDuration = list.Where(x => x.Selected).Sum(x => x.Out - x.In), selectedCount = list.Count(x => x.Selected), output = OutputFile, muteExport = config.MuteExport };
     }
@@ -150,8 +145,7 @@ sealed class ClipLibrary : BackgroundService
     void ConfigureWatchers()
     {
         foreach (var old in watchers) old.Dispose(); watchers.Clear();
-        var folders = new HashSet<string>(config.WatchFolders.Where(Directory.Exists).Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase) { ClipDir };
-        foreach (var folder in folders)
+        foreach (var folder in LibraryFolders())
         {
             var watcher = new FileSystemWatcher(folder) { IncludeSubdirectories = false, EnableRaisingEvents = true };
             watcher.Created += (_, e) => _ = AddWhenReady(e.FullPath);
@@ -175,26 +169,80 @@ sealed class ClipLibrary : BackgroundService
         await File.WriteAllTextAsync(ConfigPath, JsonSerializer.Serialize(config, json)); ConfigureWatchers(); return Results.Ok(config);
     }
 
-    static bool IsVideo(string p) => new[] { ".mkv", ".mp4", ".mov", ".avi", ".webm", ".ts", ".m4v" }.Contains(Path.GetExtension(p).ToLowerInvariant());
+    static bool IsReplayVideo(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path);
+        const string prefix = "Replay";
+        return name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            (name.Length == prefix.Length || name[prefix.Length] is ' ' or '_' or '-') &&
+            Path.GetExtension(path).ToLowerInvariant() is ".mkv" or ".mp4" or ".mov" or ".avi" or ".webm" or ".ts" or ".m4v";
+    }
+
+    bool IsAvailable(ClipItem clip) => IsReplayVideo(clip.Path) && IsInLibraryFolder(clip.Path) && File.Exists(clip.Path);
+    bool IsInLibraryFolder(string path) => config.WatchFolders.Append(ClipDir)
+        .Contains(Path.GetDirectoryName(path), StringComparer.OrdinalIgnoreCase);
+
+    IEnumerable<string> LibraryFolders() => config.WatchFolders.Append(ClipDir)
+        .Where(Directory.Exists).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase);
+
+    // Call under gate so watcher arrivals and manual refresh cannot relink the same entry twice.
+    bool TryRelink(string filename)
+    {
+        var known = clips.Values.Where(clip => string.Equals(Path.GetFileName(clip.Path), filename,
+            StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (known.Length != 1 || IsAvailable(known[0])) return false;
+
+        var matches = LibraryFolders().Select(folder => Path.Combine(folder, filename))
+            .Where(path => IsReplayVideo(path) && File.Exists(path)).Take(2).ToArray();
+        if (matches.Length != 1) return false;
+
+        var clip = known[0];
+        clips[clip.Id] = clip with { Path = matches[0] };
+        videoShapes.TryRemove(clip.Path, out _);
+        videoShapes.TryRemove(matches[0], out _);
+        return true;
+    }
+
     public async Task Scan()
     {
-        foreach (var path in Directory.EnumerateFiles(ClipDir).Where(IsVideo)) await Add(path);
+        await gate.WaitAsync();
+        try
+        {
+            bool relinked = false;
+            var knownNames = clips.Values.Where(clip => IsReplayVideo(clip.Path) && !IsAvailable(clip))
+                .Select(clip => Path.GetFileName(clip.Path)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            foreach (var name in knownNames) relinked |= TryRelink(name);
+            var missingSelection = clips.Values.Where(clip => clip.Selected && !IsAvailable(clip)).ToArray();
+            foreach (var clip in missingSelection) clips[clip.Id] = clip with { Selected = false };
+            if (relinked || missingSelection.Length > 0) await Save();
+        }
+        finally { gate.Release(); }
+
+        // Watched folders may be general-purpose video directories. Discover
+        // their arrivals through watcher events, without importing the backlog.
+        foreach (var path in Directory.EnumerateFiles(ClipDir, "*", new EnumerationOptions { IgnoreInaccessible = true }))
+            await Add(path);
     }
     async Task AddWhenReady(string path)
     {
-        if (!IsVideo(path)) return;
+        if (!IsReplayVideo(path)) return;
         for (var i = 0; i < 30; i++) { try { using var f = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read); break; } catch { await Task.Delay(1000); } }
         await Add(path);
     }
     async Task Add(string path)
     {
         path = Path.GetFullPath(path);
-        if (clips.Values.Any(x => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase))) return;
-        var size = new FileInfo(path).Length;
-        if (clips.Values.Any(x => File.Exists(x.Path) && new FileInfo(x.Path).Length == size)) return;
+        var output = OutputFile;
+        if (!IsReplayVideo(path) || string.Equals(path, output, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(path, TemporaryOutput(output), StringComparison.OrdinalIgnoreCase)) return;
         await gate.WaitAsync();
         try
         {
+            if (!IsInLibraryFolder(path) || !File.Exists(path)) return;
+            if (TryRelink(Path.GetFileName(path))) await Save();
+            if (clips.Values.Any(clip => string.Equals(clip.Path, path, StringComparison.OrdinalIgnoreCase))) return;
+            var size = FileSize(path);
+            if (size is null || clips.Values.Any(clip => IsReplayVideo(clip.Path) && FileSize(clip.Path) == size)) return;
             var duration = await Probe(path); if (duration <= 0) return;
             var id = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(path))).ToLowerInvariant()[..16];
             var thumb = Path.Combine(ThumbDir, id + ".jpg");
@@ -204,6 +252,12 @@ sealed class ClipLibrary : BackgroundService
             await Save();
         }
         finally { gate.Release(); }
+    }
+    static long? FileSize(string path)
+    {
+        var file = new FileInfo(path);
+        try { return file.Length; }
+        catch (IOException) when (!file.Exists) { return null; }
     }
     async Task<double> Probe(string path)
     {
@@ -228,22 +282,41 @@ sealed class ClipLibrary : BackgroundService
     }
     public async Task<IResult> Toggle(string id)
     {
-        if (!clips.TryGetValue(id, out var c)) return Results.NotFound();
-        clips[id] = c with { Selected = !c.Selected }; await Save(); return Results.Ok(State());
+        await gate.WaitAsync();
+        try
+        {
+            if (!clips.TryGetValue(id, out var clip) || !IsAvailable(clip)) return Results.NotFound();
+            clips[id] = clip with { Selected = !clip.Selected };
+            await Save();
+            return Results.Ok(State());
+        }
+        finally { gate.Release(); }
     }
     public async Task<IResult> Trim(string id, TrimRequest t)
     {
-        if (!clips.TryGetValue(id, out var c)) return Results.NotFound();
-        var start = Math.Clamp(t.In, 0, c.Duration); var end = Math.Clamp(t.Out, start + .05, c.Duration);
-        clips[id] = c with { In = start, Out = end, Modified = start > .01 || end < c.Duration - .01 }; await Save(); return Results.Ok(State());
+        await gate.WaitAsync();
+        try
+        {
+            if (!clips.TryGetValue(id, out var clip) || !IsAvailable(clip)) return Results.NotFound();
+            var start = Math.Clamp(t.In, 0, Math.Max(0, clip.Duration - .05));
+            var end = Math.Clamp(t.Out, Math.Min(start + .05, clip.Duration), clip.Duration);
+            clips[id] = clip with { In = start, Out = end, Modified = start > .01 || end < clip.Duration - .01 };
+            await Save();
+            return Results.Ok(State());
+        }
+        finally { gate.Release(); }
     }
     public IResult Media(string id) => clips.TryGetValue(id, out var c) ? Results.File(c.Path, enableRangeProcessing: true) : Results.NotFound();
     public IResult Thumb(string id) => clips.TryGetValue(id, out var c) && File.Exists(c.Thumb) ? Results.File(c.Thumb, "image/jpeg") : Results.NotFound();
     public async Task<IResult> Export(ExportRequest req)
     {
-        var selected = clips.Values.Where(x => x.Selected).OrderBy(x => x.CreatedUtc).ToList();
-        if (selected.Count == 0) return Results.BadRequest("Aucun clip sélectionné.");
         await gate.WaitAsync();
+        var selected = clips.Values.Where(clip => clip.Selected && IsAvailable(clip)).OrderBy(clip => clip.CreatedUtc).ToList();
+        if (selected.Count == 0)
+        {
+            gate.Release();
+            return Results.BadRequest("Aucun clip sélectionné.");
+        }
         SetProgress(0, "Préparation…", true);
         var stopwatch = Stopwatch.StartNew();
         try
@@ -251,7 +324,7 @@ sealed class ClipLibrary : BackgroundService
             var outputFile = OutputFile;
             var destinationDirectory = Path.GetDirectoryName(outputFile)!;
             Directory.CreateDirectory(destinationDirectory);
-            var finalTmp = Path.Combine(destinationDirectory, $".{Path.GetFileNameWithoutExtension(outputFile)}.new{Path.GetExtension(outputFile)}");
+            var finalTmp = TemporaryOutput(outputFile);
             var transition = string.IsNullOrWhiteSpace(req.Transition) ? config.Transition : SafeTransition(req.Transition);
             double overlap = selected.Count > 1 && transition != "none" ? Math.Clamp(req.TransitionDuration, .1, 2) : 0;
             bool copied = await TryCopyReplays(selected, transition, finalTmp, config.MuteExport);
@@ -272,6 +345,9 @@ sealed class ClipLibrary : BackgroundService
         catch (Exception ex) { SetProgress(exportProgress, "Erreur", false); return Results.Problem(ex.Message); }
         finally { gate.Release(); }
     }
+
+    static string TemporaryOutput(string path) => Path.Combine(Path.GetDirectoryName(path)!,
+        $".{Path.GetFileNameWithoutExtension(path)}.new{Path.GetExtension(path)}");
 
     async Task<bool> TryCopyReplays(List<ClipItem> selected, string transition, string output, bool mute)
     {

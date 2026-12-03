@@ -22,7 +22,7 @@ Clip Manager was inspired by [urzlab's Clipmaster desktop application](https://u
 ## How it works
 
 1. Clip Manager watches the folders configured in Settings.
-2. New video files appear in the dock with a thumbnail, duration, and persistent number.
+2. New replay files appear in the dock with a thumbnail, duration, and persistent number.
 3. Left-click a clip to add or remove it from the export queue.
 4. Right-click a clip to open the trim editor. Left-clicking the timeline moves the IN point; right-clicking moves the OUT point.
 5. The export area shows the selected clips and their total duration.
@@ -31,6 +31,8 @@ Clip Manager was inspired by [urzlab's Clipmaster desktop application](https://u
 Watch folders, the output file, transitions, and the video encoder are configured with the dock's gear button. Selecting an encoder immediately runs a real 1080p60 one-frame test. **Automatic** displays the chosen encoder along with the rejection reason for every candidate tested before it, then falls back to x264 if no compatible hardware encoder can start. FFmpeg runs at below-normal process priority so OBS Studio remains favored while streaming.
 
 In **Settings → Export load**, choose **Hybrid (experimental)** to reduce CPU and GPU load on compatible H.264 replays exported to MKV. Hybrid copies compatible video between edits and uses software encoding for cut edges and transitions. It verifies the finished video timeline and falls back to a full encode if necessary. The export status reports the path used.
+
+In OBS, keep **Replay Buffer Filename Prefix** set to `Replay` under **Settings → Advanced → Recording**. Clip Manager looks for names such as `Replay 2026-12-03 20-15-00.mkv` so full stream recordings stay out of the gallery. Replays with a custom or blank prefix will be skipped. See the [OBS recording guide](https://obsproject.com/kb/standard-recording-output-guide).
 
 ## Screenshots
 
@@ -53,7 +55,7 @@ The distributed package is self-contained and includes the .NET engine and FFmpe
 
 ## Installation
 
-1. Download `Clip-Manager-1.3.1-Setup.exe` from the Releases page.
+1. Download `Clip-Manager-1.3.2-Setup.exe` from the Releases page.
 2. Close OBS Studio completely, including its system-tray icon.
 3. Run the installer and accept the administrator prompt.
 4. Keep the proposed folder for a standard OBS installation. For portable OBS, choose `<OBS folder>\plugins\clip-manager`.
