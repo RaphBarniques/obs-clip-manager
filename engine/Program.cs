@@ -481,7 +481,7 @@ sealed class ClipLibrary : BackgroundService
                 string correctedClock = $"{decodeClock}:pts=(round(PTS*{frameTicks}){string.Concat(corrections)})/{frameTicks}";
                 await TimedRun("Mux", [..args, "-map", "0:v:0", "-c:v", "copy", "-bsf:v", correctedClock,
                     "-avoid_negative_ts", "disabled", output]);
-                var decoded = await TimedRun("Full video verification", ["-hide_banner", "-nostats", "-xerror", "-i", output,
+                var decoded = await TimedRun("Full video verification", ["-hide_banner", "-nostats", "-xerror", "-threads", "2", "-i", output,
                     "-map", "0:v:0", "-vf", "showinfo=checksum=0", "-fps_mode", "passthrough", "-f", "null", "-"]);
                 var decodedPts = System.Text.RegularExpressions.Regex.Matches(decoded, @"\bn:\s*\d+\s+pts:\s*-?\d+\s+pts_time:\s*(\S+)")
                     .Select(match => double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();

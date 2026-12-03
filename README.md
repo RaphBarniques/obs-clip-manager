@@ -53,7 +53,7 @@ The distributed package is self-contained and includes the .NET engine and FFmpe
 
 ## Installation
 
-1. Download `Clip-Manager-1.3.0-Setup.exe` from the Releases page.
+1. Download `Clip-Manager-1.3.1-Setup.exe` from the Releases page.
 2. Close OBS Studio completely, including its system-tray icon.
 3. Run the installer and accept the administrator prompt.
 4. Keep the proposed folder for a standard OBS installation. For portable OBS, choose `<OBS folder>\plugins\clip-manager`.

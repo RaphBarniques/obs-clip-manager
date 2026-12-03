@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1
+
+- limited Hybrid's final verification decoder to two threads to reduce the CPU spike at the end of export;
+- retained full frame-timestamp verification.
+
 ## 1.3.0
 
 - added an optional experimental Hybrid export profile for compatible H.264 replays and MKV output;

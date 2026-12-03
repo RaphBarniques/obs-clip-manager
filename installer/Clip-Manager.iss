@@ -1,8 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "1.3.0"
+  #define AppVersion "1.3.1"
 #endif
 #ifndef PackageRoot
-  #define PackageRoot "..\release\Clip-Manager-1.3.0-windows-x64"
+  #define PackageRoot "..\release\Clip-Manager-1.3.1-windows-x64"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\release"
