@@ -15,7 +15,7 @@ Clip Manager was inspired by [urzlab's Clipmaster desktop application](https://u
 - non-destructive trimming with IN and OUT points;
 - persistent numbering and indicators for trimmed or previously exported clips;
 - multi-clip export with transitions and progress reporting;
-- automatic hardware H.264 encoding through Intel Quick Sync, NVIDIA NVENC, AMD AMF, or Windows Media Foundation, with software fallback;
+- hardware H.264 encoding through Intel Quick Sync, NVIDIA NVENC, AMD AMF, or Windows Media Foundation, with software fallback;
 - atomic replacement of the previous output file;
 - **Tools → Clip Manager…** panel for starting or stopping the engine and viewing combined CPU, memory, and GPU usage for the engine and its FFmpeg child process.
 
@@ -24,7 +24,7 @@ Clip Manager was inspired by [urzlab's Clipmaster desktop application](https://u
 1. Clip Manager watches the folders configured in Settings.
 2. New replay files appear in the dock with a thumbnail, duration, and persistent number.
 3. Left-click a clip to add or remove it from the export queue.
-4. Right-click a clip to open the trim editor. Left-clicking the timeline moves the IN point; right-clicking moves the OUT point.
+4. Right-click a clip to open the trim editor. Left-clicking and dragging the timeline moves the IN point; right-clicking and dragging moves the OUT point.
 5. The export area shows the selected clips and their total duration.
 6. Select **Export** to assemble the montage. After a successful export, the clips are marked as processed and the selection is cleared.
 
@@ -32,18 +32,13 @@ Watch folders, the output file, transitions, and the video encoder are configure
 
 In **Settings → Export load**, choose **Hybrid (experimental)** to reduce CPU and GPU load on compatible H.264 replays exported to MKV. Hybrid copies compatible video between edits and uses software encoding for cut edges and transitions. It verifies the finished video timeline and falls back to a full encode if necessary. The export status reports the path used.
 
+When using the output file as a local file OBS source, make sure to select **Restart playback when source becomes active** and **Close file when inactive** so that Clip Manager can temporarly own and modify the file.
+
 In OBS, keep **Replay Buffer Filename Prefix** set to `Replay` under **Settings → Advanced → Recording**. Clip Manager looks for names such as `Replay 2026-12-03 20-15-00.mkv` so full stream recordings stay out of the gallery. Replays with a custom or blank prefix will be skipped. See the [OBS recording guide](https://obsproject.com/kb/standard-recording-output-guide).
 
 ## Screenshots
-
-Screenshots are stored in [`docs/images`](docs/images). See its [image guide](docs/images/README.md) for the required filenames and suggested content.
-
-<!-- Add these lines after the corresponding images are captured:
-![Clip Manager dock](docs/images/dock-overview.png)
-![Trim editor](docs/images/trim-editor.png)
-![Export progress](docs/images/export-progress.png)
-![Engine status](docs/images/engine-status.png)
--->
+  <img style="width:40%; display:inline-block" src="docs/images/overview.png"></img>
+  <img style="width:40%; display:inline-block" src="docs/images/trimming.png"></img>
 
 ## Compatibility
 
@@ -84,14 +79,10 @@ cmake --build --preset windows-x64 --config Release
 powershell -File .\scripts\Build-Release.ps1 -FfmpegPath C:\tools\ffmpeg.exe
 ```
 
-## Privacy
-
-Clip Manager operates locally. Its helper server listens only on `127.0.0.1:17394`; no clips or usage information are sent to an external service.
-
 ## License and third-party components
 
 Clip Manager is released under GPL-2.0. Review [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) before redistributing a package, particularly the obligations associated with the selected FFmpeg binary.
 
 ## AI assistance disclosure
 
-Generative AI tools were used substantially to assist with design, code, debugging, documentation, and visual asset creation. The maintainer reviews, tests, and takes responsibility for every published release. This disclosure must remain present in community resource submissions.
+Generative AI tools were used to assist with design, code, debugging and documentation. The maintainer reviews, tests, and takes responsibility for every published release. 
